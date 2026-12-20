@@ -86,6 +86,13 @@
             <scope>compile</scope>
         </dependency>
 
+        <!-- SQLite/FTS5 for opt-in curated server knowledge; native resources stay unrelocated. -->
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.46.1.0</version>
+        </dependency>
+
         <!-- JetBrains Annotations -->
         <dependency>
             <groupId>org.jetbrains</groupId>
