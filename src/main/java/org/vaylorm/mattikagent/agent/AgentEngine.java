@@ -168,13 +168,50 @@ public class AgentEngine {
         return processQueryWithResult(sessionId, userQuery, authorContext, null).thenApply(QueryResult::content);
     }
 
+    /** A cancellation signal owned by one in-game request, not by the persistent session. */
+    public static final class PlayerTaskControl {
+        private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicBoolean summarize = new java.util.concurrent.atomic.AtomicBoolean();
+        private volatile PlayerTaskState state = PlayerTaskState.DONE;
+        private volatile String phase = "Разбираю запрос";
+
+        public void cancel() { cancelled.set(true); }
+        public void requestSummary() { summarize.set(true); }
+        public boolean isStopping() { return cancelled.get() || summarize.get(); }
+        public PlayerTaskState state() { return state; }
+        public String phase() { return phase; }
+    }
+
+    public enum PlayerTaskState {
+        DONE("Завершено"), STOPPED("Остановлено"), SUMMARY("Остановлено с отчётом"),
+        ERROR("Ошибка"), LIMITED("Остановлено по лимиту");
+
+        private final String label;
+        PlayerTaskState(String label) { this.label = label; }
+        public String label() { return label; }
+    }
+
+    public CompletableFuture<QueryResult> processPlayerQuery(String sessionId, String userQuery, String authorContext,
+            AgentProgressListener listener, PlayerTaskControl control) {
+        return processQueryWithResult(sessionId, userQuery, authorContext, listener, java.util.Objects.requireNonNull(control));
+    }
+
     public CompletableFuture<QueryResult> processQueryWithResult(String sessionId, String userQuery, String authorContext, AgentProgressListener listener) {
+        return processQueryWithResult(sessionId, userQuery, authorContext, listener, null);
+    }
+
+    private CompletableFuture<QueryResult> processQueryWithResult(String sessionId, String userQuery, String authorContext,
+            AgentProgressListener listener, PlayerTaskControl playerTask) {
         CompletableFuture<QueryResult> future = CompletableFuture.supplyAsync(() -> {
             long startTime = System.currentTimeMillis();
             List<ActionStep> steps = new CopyOnWriteArrayList<>();
             String requestId = UUID.randomUUID().toString();
 
             try {
+                if (playerTask != null && playerTask.cancelled.get()) {
+                    playerTask.state = PlayerTaskState.STOPPED;
+                    return new QueryResult("Задача остановлена.", steps, 0);
+                }
                 String trimmed = userQuery.trim().toLowerCase();
                 if (trimmed.equals("!clear") || trimmed.equals("/clear") || trimmed.equals("clear")
                         || trimmed.equals("сброс") || trimmed.equals("забудь") || trimmed.equals("очистить")) {
@@ -268,13 +305,15 @@ public class AgentEngine {
                 boolean severeLoopBreak = false;
                 int maxIterations = Math.max(10, config.getMaxIterations());
                 long deadlineMs = startTime + Math.max(1, config.getMaxTaskDurationMinutes()) * 60_000L;
-                java.util.concurrent.atomic.AtomicBoolean cancelSignal = new java.util.concurrent.atomic.AtomicBoolean(false);
+                java.util.concurrent.atomic.AtomicBoolean cancelSignal = playerTask == null
+                        ? new java.util.concurrent.atomic.AtomicBoolean(false) : playerTask.cancelled;
                 cancelSignals.put(sessionId, cancelSignal);
 
                 while (iteration++ < maxIterations) {
                     // Проверка остановки администратором
-                    if (Boolean.TRUE.equals(cancelRequests.remove(sessionId))) {
+                    if (playerTask == null ? Boolean.TRUE.equals(cancelRequests.remove(sessionId)) : cancelSignal.get()) {
                         cancelSignal.set(true);
+                        if (playerTask != null) playerTask.state = PlayerTaskState.STOPPED;
                         long durationMs = System.currentTimeMillis() - startTime;
                         String stopMsg = "⏹️ **Выполнение задачи остановлено по требованию администратора.**\n" +
                                 "• Выполнено шагов: " + steps.size() + "\n" +
@@ -284,6 +323,7 @@ public class AgentEngine {
 
                     // Проверка общего дедлайна задачи
                     if (System.currentTimeMillis() > deadlineMs) {
+                        if (playerTask != null) playerTask.state = PlayerTaskState.LIMITED;
                         logger.warning("[AgentEngine] Достигнут дедлайн задачи (" + config.getMaxTaskDurationMinutes() + " мин) для " + sessionId + ". Останавливаю цикл.");
                         String deadlineMsg = askFinalSummary(messages, toolsJson, false) + "\n\n⏱ *Задача остановлена по лимиту времени (" + config.getMaxTaskDurationMinutes() + " мин).*";
                         history.add(currentMsg);
@@ -297,7 +337,8 @@ public class AgentEngine {
                         return new QueryResult(deadlineMsg, steps, durationMs, totalPromptTokens, totalCompletionTokens);
                     }
 
-                    if (Boolean.TRUE.equals(softStopRequests.remove(sessionId))) {
+                    if (playerTask == null ? Boolean.TRUE.equals(softStopRequests.remove(sessionId)) : playerTask.summarize.get()) {
+                        if (playerTask != null) playerTask.state = PlayerTaskState.SUMMARY;
                         return handleSoftStop(messages, toolsJson, steps, sessionId, currentMsg, history, startTime, totalPromptTokens, totalCompletionTokens);
                     }
 
@@ -346,7 +387,13 @@ public class AgentEngine {
                     }
 
                     // Вызов LLM
+                    if (playerTask != null) playerTask.phase = "Жду ответ модели";
                     LLMResponse response = llmClient.chat(payloadMessages, toolsJson, "auto", cancelSignal);
+                    if (playerTask != null && cancelSignal.get()) {
+                        playerTask.state = PlayerTaskState.STOPPED;
+                        return new QueryResult("Задача остановлена.", steps, System.currentTimeMillis() - startTime,
+                                totalPromptTokens, totalCompletionTokens);
+                    }
                     totalPromptTokens += response.getPromptTokens();
                     totalCompletionTokens += response.getCompletionTokens();
                     totalCachedTokens += response.getCachedTokens();
@@ -356,7 +403,7 @@ public class AgentEngine {
                         String thought = response.getReasoningContent().trim();
                         String thoughtPreview = thought.length() > 140 ? thought.substring(0, 140) + "..." : thought;
                         logger.info("💭 [Thought]: " + thoughtPreview.replace("\n", " "));
-                        if (listener != null) {
+                        if (listener != null && playerTask == null) {
                             listener.onProgress("💭 " + thoughtPreview, steps);
                         }
                     }
@@ -401,6 +448,7 @@ public class AgentEngine {
                             } else {
                                 logger.severe("[AgentEngine] Повторный пустой ответ модели. Остановка цикла с сообщением об ошибке.");
                                 String honestError = "⚠️ Модель вернула пустой ответ без вызова инструментов. Пожалуйста, проверьте логи шлюза LLM или повторите запрос с уточнениями.";
+                                if (playerTask != null) playerTask.state = PlayerTaskState.ERROR;
                                 return new QueryResult(honestError, steps, System.currentTimeMillis() - startTime, totalPromptTokens, totalCompletionTokens);
                             }
                         }
@@ -445,6 +493,7 @@ public class AgentEngine {
                     messages.add(response.getRawMessage());
 
                     // Параллельное асинхронное выполнение вызовов инструментов (Multi-Tool Parallel Execution)
+                    if (playerTask != null) playerTask.phase = "Выполняю действия";
                     final int currentIteration = iteration;
                     List<CompletableFuture<ToolExecutionOutcome>> futures = new ArrayList<>();
                     for (LLMResponse.ToolCall tc : response.getToolCalls()) {
@@ -460,7 +509,7 @@ public class AgentEngine {
                         JsonObject execResult = outcome.execResult();
                         boolean success = outcome.success();
 
-                        if (listener != null) {
+                        if (listener != null && playerTask == null) {
                             listener.onProgress("Выполнено `" + toolName + "` " + (target.isBlank() ? "" : "→ " + target), steps);
                         }
 
@@ -525,6 +574,9 @@ public class AgentEngine {
 
                         String brief = extractBrief(execResult, success);
                         steps.add(new ActionStep(toolName, target, success, brief));
+                        if (listener != null && playerTask != null) {
+                            listener.onProgress(playerTask.phase(), steps);
+                        }
 
                         // Кладём результат инструмента СТРОГО с ролью tool и tool_call_id
                         String serializedResult = gson.toJson(execResult);
@@ -556,6 +608,15 @@ public class AgentEngine {
                 }
 
                 // Если достигнут лимит шагов или цикл остановлен
+                if (playerTask != null) {
+                    if (playerTask.cancelled.get()) {
+                        playerTask.state = PlayerTaskState.STOPPED;
+                        return new QueryResult("Задача остановлена.", steps, System.currentTimeMillis() - startTime,
+                                totalPromptTokens, totalCompletionTokens);
+                    }
+                    playerTask.state = PlayerTaskState.LIMITED;
+                    playerTask.phase = "Подвожу итог";
+                }
                 String fallbackSummary = askFinalSummary(messages, toolsJson, severeLoopBreak);
                 history.add(currentMsg);
                 JsonObject assistantMsg = new JsonObject();
@@ -568,6 +629,13 @@ public class AgentEngine {
                 return new QueryResult(fallbackSummary, steps, durationMs, totalPromptTokens, totalCompletionTokens);
 
             } catch (Exception e) {
+                if (playerTask != null) {
+                    if (playerTask.cancelled.get()) {
+                        playerTask.state = PlayerTaskState.STOPPED;
+                        return new QueryResult("Задача остановлена.", steps, System.currentTimeMillis() - startTime);
+                    }
+                    playerTask.state = PlayerTaskState.ERROR;
+                }
                 logger.severe("[AgentEngine] Сбой ReAct-цикла: " + e.getMessage());
                 long durationMs = System.currentTimeMillis() - startTime;
                 String errText = "❌ **Ошибка агента:** " + e.getMessage();
@@ -577,7 +645,8 @@ public class AgentEngine {
         activeTasks.put(sessionId, future);
         future.whenComplete((r, t) -> {
             activeTasks.remove(sessionId, future);
-            cancelSignals.remove(sessionId);
+            if (playerTask == null) cancelSignals.remove(sessionId);
+            else cancelSignals.remove(sessionId, playerTask.cancelled);
         });
         return future;
     }
