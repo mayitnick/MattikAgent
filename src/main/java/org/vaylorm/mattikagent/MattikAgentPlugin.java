@@ -37,6 +37,7 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
     private TokenQuotaManager quotaManager;
     private DiscordManager discordManager;
     private AgentDebugLogger debugLogger;
+    private FeatureOperations featureOperations;
 
     @Override
     public void onEnable() {
@@ -73,6 +74,10 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
         this.debugLogger = new AgentDebugLogger(serverRoot, agentConfig, getLogger());
         this.llmClient = new LLMClient(agentConfig, getLogger(), debugLogger);
         this.agentEngine = new AgentEngine(llmClient, toolRegistry, agentConfig, getLogger(), serverRoot, debugLogger);
+
+        this.featureOperations = new FeatureOperations(this);
+        this.agentEngine.setEvidenceRecall(featureOperations::recall);
+        this.featureOperations.start();
 
         this.quotaManager = new TokenQuotaManager(agentConfig, serverRoot, getLogger());
         this.discordManager = new DiscordManager(this, agentConfig, agentEngine, securityManager, quotaManager, getLogger());
@@ -161,6 +166,7 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        if (featureOperations != null) featureOperations.close();
         getLogger().info("Отключение MattikAgent...");
         if (discordManager != null) {
             discordManager.shutdown();

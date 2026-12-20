@@ -31,6 +31,11 @@ public class AgentEngine {
     private volatile LLMClient llmClient;
     private volatile ToolRegistry toolRegistry;
     private volatile AgentConfig config;
+    private volatile java.util.function.Function<String, String> evidenceRecall = query -> "";
+
+    public void setEvidenceRecall(java.util.function.Function<String, String> recall) {
+        evidenceRecall = java.util.Objects.requireNonNull(recall);
+    }
     private final Logger logger;
     private final AgentDebugLogger debugLogger;
     private final Gson gson = new Gson();
@@ -247,7 +252,13 @@ public class AgentEngine {
                 JsonObject currentMsg = new JsonObject();
                 currentMsg.addProperty("role", "user");
                 currentMsg.addProperty("content", "[" + authorContext + "]: " + userQuery);
-                messages.add(DialogueTurn.providerView(turn.attach(currentMsg, snapshot), zone));
+                JsonObject presentedCurrent = DialogueTurn.providerView(turn.attach(currentMsg, snapshot), zone);
+                String evidence = evidenceRecall.apply(userQuery);
+                if (evidence != null && !evidence.isBlank()) {
+                    presentedCurrent.addProperty("content", presentedCurrent.get("content").getAsString()
+                            + "\n\n" + evidence);
+                }
+                messages.add(presentedCurrent);
 
                 JsonArray toolsJson = toolRegistry.getToolsSchemaJson();
                 int iteration = 0;
