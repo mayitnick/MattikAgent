@@ -6,6 +6,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.vaylorm.mattikagent.MattikAgentPlugin;
 import org.vaylorm.mattikagent.agent.AgentEngine;
@@ -31,10 +32,12 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
 
     private final MattikAgentPlugin plugin;
     private final AgentEngine agentEngine;
+    private final GameAgentTasks gameTasks;
 
     public AgentCommand(MattikAgentPlugin plugin, AgentEngine agentEngine) {
         this.plugin = plugin;
         this.agentEngine = agentEngine;
+        this.gameTasks = new GameAgentTasks(plugin, agentEngine);
     }
 
     @Override
@@ -47,6 +50,7 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
         if (args.length == 0) {
             sender.sendMessage(Component.text("🦊 === MattikAgent (Paper 1.21.1) ===", NamedTextColor.GOLD));
             sender.sendMessage(Component.text("/" + label + " ask <запрос> - Отправить запрос агенту", NamedTextColor.YELLOW));
+            sender.sendMessage(Component.text("/" + label + " last - Последний отчёт в игре", NamedTextColor.YELLOW));
             sender.sendMessage(Component.text("/" + label + " status - Статус агента и сервисов", NamedTextColor.YELLOW));
             sender.sendMessage(Component.text("/" + label + " clear - Очистить историю текущего диалога", NamedTextColor.YELLOW));
             sender.sendMessage(Component.text("/" + label + " compact - Сжать контекст диалога (Compact)", NamedTextColor.YELLOW));
@@ -59,7 +63,22 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
         String sub = args[0].toLowerCase();
 
         switch (sub) {
+            case "task" -> {
+                if (sender instanceof Player p) gameTasks.showStatus(p, args.length > 1 ? args[1] : null);
+            }
+            case "last" -> {
+                if (sender instanceof Player p) {
+                    try {
+                        gameTasks.showReport(p, args.length > 1 ? args[1] : null, args.length > 2 ? Integer.parseInt(args[2]) : 1);
+                    } catch (NumberFormatException ignored) {
+                        sender.sendMessage(Component.text("Использование: /" + label + " last", NamedTextColor.GRAY));
+                    }
+                } else {
+                    sender.sendMessage(Component.text("Последний отчёт доступен в игре.", NamedTextColor.GRAY));
+                }
+            }
             case "status" -> {
+                if (sender instanceof Player p && gameTasks.busy(p)) gameTasks.showStatus(p, null);
                 sender.sendMessage(Component.text("🦊 Статус MattikAgent:", NamedTextColor.GOLD));
                 sender.sendMessage(Component.text("Режим: " + (plugin.getAgentConfig().isTigerMode() ? "🐯 Tiger (Full Cache)" : "🍃 Economy"), NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text("LLM Модель: " + plugin.getAgentConfig().getLlmModel(), NamedTextColor.AQUA));
@@ -74,25 +93,29 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Реплик в контексте: " + historySize, NamedTextColor.YELLOW));
             }
             case "stop", "cancel" -> {
-                String sessionId = sender instanceof org.bukkit.entity.Player p ? "player_" + p.getUniqueId() : "console";
-                if (agentEngine != null) {
-                    agentEngine.cancelTask(sessionId);
-                    for (String discordSession : agentEngine.getActiveSessionIds()) {
-                        if (discordSession.startsWith("discord_")) {
-                            agentEngine.cancelTask(discordSession);
-                        }
-                    }
+                if (sender instanceof Player p) {
+                    gameTasks.stop(p, args.length > 1 ? args[1] : null, false);
+                } else if (agentEngine != null) {
+                    agentEngine.cancelTask("console");
+                    sender.sendMessage(Component.text("Сигнал остановки отправлен задаче консоли.", NamedTextColor.RED));
                 }
-                sender.sendMessage(Component.text("⏹️ Сигнал экстренной остановки отправлен агенту.", NamedTextColor.RED));
             }
             case "softstop", "pause" -> {
-                String sessionId = sender instanceof org.bukkit.entity.Player p ? "player_" + p.getUniqueId() : "console";
-                if (agentEngine != null) {
-                    agentEngine.requestSoftStop(sessionId);
+                if (sender instanceof Player p) {
+                    gameTasks.stop(p, args.length > 1 ? args[1] : null, true);
+                } else if (agentEngine != null) {
+                    agentEngine.requestSoftStop("console");
+                    sender.sendMessage(Component.text("Сигнал мягкой остановки отправлен задаче консоли.", NamedTextColor.GOLD));
                 }
-                sender.sendMessage(Component.text("🛑 Сигнал мягкого останова отправлен. Агент подводит итоги...", NamedTextColor.GOLD));
             }
             case "clear" -> {
+                if (sender instanceof Player p) {
+                    if (gameTasks.busy(p)) {
+                        sender.sendMessage(Component.text("Сначала заверши активную задачу.", NamedTextColor.YELLOW));
+                        break;
+                    }
+                    gameTasks.forgetReport(p);
+                }
                 String sessionId = sender instanceof org.bukkit.entity.Player p ? "player_" + p.getUniqueId() : "console";
                 if (agentEngine != null) {
                     agentEngine.clearSession(sessionId);
@@ -100,6 +123,10 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("🧹 История диалога с агентом успешно очищена.", NamedTextColor.GREEN));
             }
             case "compact" -> {
+                if (sender instanceof Player p && gameTasks.busy(p)) {
+                    sender.sendMessage(Component.text("Сначала заверши активную задачу.", NamedTextColor.YELLOW));
+                    break;
+                }
                 String sessionId = sender instanceof org.bukkit.entity.Player p ? "player_" + p.getUniqueId() : "console";
                 if (agentEngine == null) {
                     sender.sendMessage(Component.text("Агент недоступен.", NamedTextColor.RED));
@@ -179,7 +206,7 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
                 plugin.setModel(newModel);
                 sender.sendMessage(Component.text("✔ Модель успешно переключена на: " + newModel, NamedTextColor.GREEN));
             }
-            case "ask" -> {
+            case "ask", "reply" -> {
                 if (args.length < 2) {
                     sender.sendMessage(Component.text("Использование: /" + label + " ask <ваш запрос>", NamedTextColor.RED));
                     return true;
@@ -193,6 +220,10 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
                     sb.append(args[i]).append(" ");
                 }
                 String query = sb.toString().trim();
+                if (sender instanceof Player player) {
+                    gameTasks.start(player, query);
+                    break;
+                }
                 sender.sendMessage(Component.text("⏳ Агент обрабатывает ваш запрос...", NamedTextColor.GRAY));
 
                 String authorContext = sender.getName() + " (внутриигровая консоль/чат)";
@@ -215,7 +246,7 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
         }
 
         if (args.length == 1) {
-            List<String> subs = List.of("ask", "status", "clear", "compact", "model", "reload", "skills", "skill", "rollback", "quota", "stop");
+            List<String> subs = List.of("ask", "reply", "task", "last", "status", "clear", "compact", "model", "reload", "skills", "skill", "rollback", "quota", "stop", "softstop");
             List<String> matched = new ArrayList<>();
             for (String s : subs) {
                 if (s.startsWith(args[0].toLowerCase())) {
