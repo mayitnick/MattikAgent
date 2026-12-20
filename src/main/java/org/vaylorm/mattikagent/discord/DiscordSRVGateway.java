@@ -13,6 +13,7 @@ import github.scarsz.discordsrv.dependencies.jda.api.entities.User;
 import org.vaylorm.mattikagent.MattikAgentPlugin;
 import org.vaylorm.mattikagent.agent.ActionStep;
 import org.vaylorm.mattikagent.agent.AgentEngine;
+import org.vaylorm.mattikagent.agent.DialogueTurn;
 import org.vaylorm.mattikagent.agent.AgentProgressListener;
 import org.vaylorm.mattikagent.agent.QueryResult;
 import org.vaylorm.mattikagent.config.AgentConfig;
@@ -222,6 +223,8 @@ public class DiscordSRVGateway implements DiscordGateway {
 
         String sessionId = "discord_" + channelId;
 
+        DialogueTurn turn = agentEngine.captureDialogueTurn("discord:" + userId, event.getMessage().getId());
+
         // Очередь задач на уровне канала для исключения состояния гонки
         channelPipelines.compute(channelId, (k, currentChain) -> {
             CompletableFuture<Void> previous = (currentChain == null || currentChain.isDone())
@@ -230,7 +233,7 @@ public class DiscordSRVGateway implements DiscordGateway {
 
             return previous.thenComposeAsync(v -> {
                 CompletableFuture<Void> stepFut = new CompletableFuture<>();
-                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut);
+                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut, turn);
                 return stepFut;
             }).exceptionally(ex -> {
                 plugin.getLogger().severe("[DiscordSRVGateway] Необработанная ошибка в очереди задач: " + ex.getMessage());
@@ -240,7 +243,7 @@ public class DiscordSRVGateway implements DiscordGateway {
     }
 
     private void executeAgentQuery(TextChannel channel, String content, String authorContext, String sessionId,
-                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut) {
+                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut, DialogueTurn turn) {
         // Отправляем стартовое сообщение
         EmbedBuilder initEmbed = new EmbedBuilder();
         initEmbed.setTitle("⚡ Mattik AI Agent • Выполнение задачи...");
@@ -319,7 +322,7 @@ public class DiscordSRVGateway implements DiscordGateway {
                 }
             };
 
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, progressListener)
+            agentEngine.processQueryWithResult(sessionId, content, authorContext, progressListener, turn)
                     .whenComplete((res, throwable) -> {
                         heartbeatTask.cancel(false);
                         stepFut.complete(null);
@@ -341,7 +344,7 @@ public class DiscordSRVGateway implements DiscordGateway {
                         }
                     });
         }, failure -> {
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, null)
+            agentEngine.processQueryWithResult(sessionId, content, authorContext, null, turn)
                     .whenComplete((res, throwable) -> {
                         stepFut.complete(null);
                         try {

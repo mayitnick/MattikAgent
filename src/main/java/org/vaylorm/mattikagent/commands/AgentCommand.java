@@ -197,7 +197,8 @@ public class AgentCommand implements CommandExecutor, TabCompleter {
 
                 String authorContext = sender.getName() + " (внутриигровая консоль/чат)";
                 String sessionId = sender instanceof org.bukkit.entity.Player p ? "player_" + p.getUniqueId() : "console";
-                agentEngine.processQueryWithResult(sessionId, query, authorContext, null).thenAccept(reply ->
+                agentEngine.processQueryWithResult(sessionId, query, authorContext, null,
+                        agentEngine.captureDialogueTurn(sessionId, "")).thenAccept(reply ->
                         plugin.getServer().getScheduler().runTask(plugin, () ->
                                 sender.sendMessage(Component.text("🦊 Ответ агента:\n" + reply.content(), NamedTextColor.GOLD))));
             }

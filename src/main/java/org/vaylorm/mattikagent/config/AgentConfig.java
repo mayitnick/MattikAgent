@@ -5,6 +5,7 @@ import org.yaml.snakeyaml.Yaml;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -38,6 +39,7 @@ public class AgentConfig {
     private final int maxLogLines;
     private final int maxIterations;
     private final int maxHistoryMessages;
+    private final ZoneId dialogueZone;
     private final int compactThreshold;
     private final boolean autoCompactEnabled;
 
@@ -113,6 +115,13 @@ public class AgentConfig {
 
         Map<String, Object> agent = getSection(data, "agent");
         this.maxHistoryMessages = getInt(agent, "max_history_messages", 20);
+        String zone = getString(agent, "dialogue_timezone", "UTC").trim();
+        if (!ZoneId.getAvailableZoneIds().contains(zone) && !zone.equals("UTC")) {
+            java.util.logging.Logger.getLogger(AgentConfig.class.getName())
+                    .warning("Invalid agent.dialogue_timezone; falling back to UTC.");
+            zone = "UTC";
+        }
+        this.dialogueZone = ZoneId.of(zone);
         this.compactThreshold = getInt(agent, "compact_threshold", 16);
         this.autoCompactEnabled = getBool(agent, "auto_compact", true);
 
@@ -176,6 +185,7 @@ public class AgentConfig {
     public int getMaxToolArgumentChars() { return maxToolArgumentChars; }
     public boolean isDebugLogPayloads() { return debugLogPayloads; }
     public int getMaxHistoryMessages() { return maxHistoryMessages; }
+    public ZoneId getDialogueZone() { return dialogueZone; }
     public int getCompactThreshold() { return compactThreshold; }
     public boolean isAutoCompactEnabled() { return autoCompactEnabled; }
 
