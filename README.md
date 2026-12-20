@@ -161,7 +161,7 @@ security:
 ```bash
 mvn clean package
 ```
-Собранный fat-jar с встроенным JDA 5.5.1 появится в директории `target/mattik-agent-1.0.0-SNAPSHOT.jar`.
+Собранный fat-jar с встроенным JDA 5.5.1 появится в директории `target/mattik-agent-1.0.0.jar`.
 
 Запуск тестов:
 ```bash

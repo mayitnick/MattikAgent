@@ -75,14 +75,14 @@ src/test/java/org/vaylorm/mattikagent/
   ```powershell
   .\mvnw.cmd clean package
   ```
-  (или `mvn clean package`; итоговый JAR с зависимостями: `target/mattik-agent-1.0.0-SNAPSHOT.jar`).
+  (или `mvn clean package`; итоговый JAR с зависимостями: `target/mattik-agent-1.0.0.jar`).
 - **Запуск тестов:**
   ```powershell
   .\mvnw.cmd test
   ```
 - **Запуск Standalone CLI:**
   ```powershell
-  java -jar target/mattik-agent-1.0.0-SNAPSHOT.jar --dir "путь/к/серверу"
+  java -jar target/mattik-agent-1.0.0.jar --dir "путь/к/серверу"
   ```
 
 ## Конвенции и важные нюансы
