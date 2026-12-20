@@ -48,6 +48,7 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
 
         // 1. Конфигурация
         saveDefaultConfig();
+        migrateConfiguration();
         loadConfiguration();
 
         // 2. Файловый корень сервера
@@ -127,6 +128,20 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
         if (discordManager != null && !discordManager.isConnected()) {
             getLogger().info("[MattikAgent] Сервер загружен (ServerLoadEvent), проверка подключения Discord...");
             discordManager.start();
+        }
+    }
+
+    private void migrateConfiguration() {
+        var config = getDataFolder().toPath().resolve("config.yml");
+        try (var defaults = getResource("config.yml")) {
+            var result = org.vaylorm.mattikagent.config.ConfigMigration.apply(config, defaults);
+            if (result.added() > 0) {
+                getLogger().info("Добавлено полей в config.yml: " + result.added()
+                        + ". Резервная копия: " + result.backup().getFileName());
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            // Do not log YAML parser messages: they may contain tokens or API keys.
+            getLogger().warning("Не удалось автоматически дополнить config.yml. Проверьте синтаксис YAML и права на запись.");
         }
     }
 
