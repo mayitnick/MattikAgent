@@ -93,7 +93,7 @@ final class FeatureOperations implements Listener, AutoCloseable {
             var service = workflows;
             if (service != null && !closed) {
                 try { service.tick(); }
-                catch (RuntimeException e) { plugin.getLogger().warning("MattikAgent: ошибка тика workflow."); }
+                catch (java.io.IOException | RuntimeException e) { plugin.getLogger().warning("MattikAgent: ошибка тика workflow."); }
             }
         }, 10, 10, TimeUnit.SECONDS);
     }
