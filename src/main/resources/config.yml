@@ -111,6 +111,8 @@ security:
   debug_log_payloads: false
 
 agent:
+  # IANA timezone for dialogue dates; e.g. Europe/Moscow. UTC by default.
+  dialogue_timezone: "UTC"
   # ========================================================
   #   Режим работы агента
   #   tiger   — максимальная сообразительность: полный контекст,

@@ -10,6 +10,7 @@ import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import org.vaylorm.mattikagent.agent.ActionStep;
 import org.vaylorm.mattikagent.agent.AgentEngine;
+import org.vaylorm.mattikagent.agent.DialogueTurn;
 import org.vaylorm.mattikagent.agent.AgentProgressListener;
 import org.vaylorm.mattikagent.agent.QueryResult;
 import org.vaylorm.mattikagent.config.AgentConfig;
@@ -155,6 +156,8 @@ public class DiscordMessageListener extends ListenerAdapter {
 
         String sessionId = "discord_" + channelId;
 
+        DialogueTurn turn = agentEngine.captureDialogueTurn("discord:" + userId, event.getMessage().getId());
+
         // Очередь задач на уровне канала для исключения состояния гонки
         channelPipelines.compute(channelId, (k, currentChain) -> {
             CompletableFuture<Void> previous = (currentChain == null || currentChain.isDone())
@@ -163,7 +166,7 @@ public class DiscordMessageListener extends ListenerAdapter {
 
             return previous.thenComposeAsync(v -> {
                 CompletableFuture<Void> stepFut = new CompletableFuture<>();
-                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut);
+                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut, turn);
                 return stepFut;
             }).exceptionally(ex -> {
                 logger.severe("[DiscordMessageListener] Необработанная ошибка в очереди задач: " + ex.getMessage());
@@ -173,7 +176,7 @@ public class DiscordMessageListener extends ListenerAdapter {
     }
 
     private void executeAgentQuery(TextChannel channel, String content, String authorContext, String sessionId,
-                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut) {
+                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut, DialogueTurn turn) {
         EmbedBuilder initEmbed = new EmbedBuilder();
         initEmbed.setTitle("⚡ Mattik AI Agent • Выполнение задачи...");
         initEmbed.setColor(new Color(59, 130, 246));
@@ -251,7 +254,7 @@ public class DiscordMessageListener extends ListenerAdapter {
                 }
             };
 
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, progressListener)
+            agentEngine.processQueryWithResult(sessionId, content, authorContext, progressListener, turn)
                     .whenComplete((res, throwable) -> {
                         heartbeatTask.cancel(false);
                         stepFut.complete(null);
@@ -273,7 +276,7 @@ public class DiscordMessageListener extends ListenerAdapter {
                         }
                     });
         }, failure -> {
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, null)
+            agentEngine.processQueryWithResult(sessionId, content, authorContext, null, turn)
                     .whenComplete((res, throwable) -> {
                         stepFut.complete(null);
                         try {

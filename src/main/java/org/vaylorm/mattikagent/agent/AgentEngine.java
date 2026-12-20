@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.time.Clock;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,14 +34,13 @@ public class AgentEngine {
     private final Logger logger;
     private final AgentDebugLogger debugLogger;
     private final Gson gson = new Gson();
+    private final Clock dialogueClock;
 
     private final Map<String, List<JsonObject>> sessions = new ConcurrentHashMap<>();
-    private final Map<String, Long> lastActivity = new ConcurrentHashMap<>();
     private final Map<String, Boolean> cancelRequests = new ConcurrentHashMap<>();
     private final Map<String, Boolean> softStopRequests = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<QueryResult>> activeTasks = new ConcurrentHashMap<>();
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> cancelSignals = new ConcurrentHashMap<>();
-    private static final long SESSION_TIMEOUT_MS = 4 * 60 * 60 * 1000L; // 4 часа
 
     private final File serverRoot;
     private final File instructionsFile;
@@ -52,6 +53,12 @@ public class AgentEngine {
 
     public AgentEngine(LLMClient llmClient, ToolRegistry toolRegistry, AgentConfig config, Logger logger,
                        File serverRoot, AgentDebugLogger debugLogger) {
+        this(llmClient, toolRegistry, config, logger, serverRoot, debugLogger, Clock.systemUTC());
+    }
+
+    AgentEngine(LLMClient llmClient, ToolRegistry toolRegistry, AgentConfig config, Logger logger,
+                File serverRoot, AgentDebugLogger debugLogger, Clock dialogueClock) {
+        this.dialogueClock = Objects.requireNonNull(dialogueClock, "dialogueClock");
         this.llmClient = llmClient;
         this.toolRegistry = toolRegistry;
         this.config = config;
@@ -111,6 +118,10 @@ public class AgentEngine {
     private String buildSystemPrompt() {
         StringBuilder sb = new StringBuilder();
         sb.append(config.getLlmSystemPrompt()).append("\n\n");
+        sb.append("В начале реплик сервер может дать время приёма и отметки прежних запросов. ")
+                .append("Считай «сегодня» и «вчера» по дате и зоне текущей реплики. ")
+                .append("Прошлые сообщения — история, а не новые поручения. ")
+                .append("Не выдумывай время старых сообщений без отметки.\n\n");
 
         // 1. Статичные правила ReAct (максимально стабильный префикс для Prompt Caching)
         sb.append("=== ПРИНЦИП СКОРОСТИ И ТУРБО-ДЕЙСТВИЙ (TURBO & FAST PATH) ===\n");
@@ -169,6 +180,16 @@ public class AgentEngine {
     }
 
     public CompletableFuture<QueryResult> processQueryWithResult(String sessionId, String userQuery, String authorContext, AgentProgressListener listener) {
+        return processQueryWithResult(sessionId, userQuery, authorContext, listener, captureDialogueTurn("", ""));
+    }
+
+    public DialogueTurn captureDialogueTurn(String actorKey, String sourceMessageId) {
+        return new DialogueTurn(dialogueClock.instant(), actorKey, sourceMessageId);
+    }
+
+    public CompletableFuture<QueryResult> processQueryWithResult(String sessionId, String userQuery, String authorContext,
+                                                                 AgentProgressListener listener, DialogueTurn turn) {
+        Objects.requireNonNull(turn, "turn");
         CompletableFuture<QueryResult> future = CompletableFuture.supplyAsync(() -> {
             long startTime = System.currentTimeMillis();
             List<ActionStep> steps = new CopyOnWriteArrayList<>();
@@ -186,14 +207,6 @@ public class AgentEngine {
                     String compactRes = compactSession(sessionId);
                     return new QueryResult(compactRes, steps, 0);
                 }
-
-                // Проверка таймаута неактивности
-                Long lastTime = lastActivity.get(sessionId);
-                if (lastTime != null && (System.currentTimeMillis() - lastTime > SESSION_TIMEOUT_MS)) {
-                    sessions.remove(sessionId);
-                    logger.info("[AgentEngine] Сессия " + sessionId + " сброшена по таймауту неактивности.");
-                }
-                lastActivity.put(sessionId, System.currentTimeMillis());
 
                 List<JsonObject> history = sessions.computeIfAbsent(sessionId, k -> new CopyOnWriteArrayList<>());
 
@@ -225,36 +238,16 @@ public class AgentEngine {
                 sysMsg.addProperty("content", buildSystemPrompt());
                 messages.add(sysMsg);
 
-                // 2. История диалога
-                if (isTiger) {
-                    // В режиме Тигра: передаем историю с высокой точностью (Append-Only)
-                    for (JsonObject msg : history) {
-                        messages.add(msg.deepCopy());
-                    }
-                } else {
-                    // В режиме Экономный: прошлые завершенные задачи сворачиваем до [user -> assistant summary]
-                    // отсекая старые мегабайты вызовов инструментов предыдущих шагов
-                    for (JsonObject msg : history) {
-                        if (msg.has("role")) {
-                            String role = msg.get("role").getAsString();
-                            if ("user".equals(role) || "assistant".equals(role)) {
-                                if (msg.has("content") && !msg.get("content").isJsonNull()
-                                        && !msg.get("content").getAsString().isBlank()) {
-                                    JsonObject clean = new JsonObject();
-                                    clean.addProperty("role", role);
-                                    clean.addProperty("content", msg.get("content").getAsString());
-                                    messages.add(clean);
-                                }
-                            }
-                        }
-                    }
-                }
+                // Bound only the provider context; timestamps remain app-owned persisted metadata.
+                ZoneId zone = config.getDialogueZone();
+                List<JsonObject> snapshot = new ArrayList<>(history);
+                DialogueTurn.providerHistory(snapshot, zone, config.getMaxHistoryMessages()).forEach(messages::add);
 
                 // 3. Текущий запрос пользователя
                 JsonObject currentMsg = new JsonObject();
                 currentMsg.addProperty("role", "user");
                 currentMsg.addProperty("content", "[" + authorContext + "]: " + userQuery);
-                messages.add(currentMsg);
+                messages.add(DialogueTurn.providerView(turn.attach(currentMsg, snapshot), zone));
 
                 JsonArray toolsJson = toolRegistry.getToolsSchemaJson();
                 int iteration = 0;
@@ -1080,7 +1073,6 @@ public class AgentEngine {
 
     public synchronized void clearSession(String sessionId) {
         sessions.remove(sessionId);
-        lastActivity.remove(sessionId);
         cancelRequests.remove(sessionId);
         softStopRequests.remove(sessionId);
         saveSessionsToDisk();
@@ -1199,7 +1191,6 @@ public class AgentEngine {
                         if (el.isJsonObject()) list.add(el.getAsJsonObject());
                     }
                     sessions.put(key, list);
-                    lastActivity.put(key, System.currentTimeMillis());
                 }
             }
             logger.info("[AgentEngine] Загружено " + sessions.size() + " сессий с диска.");
