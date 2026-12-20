@@ -16,6 +16,7 @@ import org.vaylorm.mattikagent.agent.AgentEngine;
 import org.vaylorm.mattikagent.agent.AgentProgressListener;
 import org.vaylorm.mattikagent.agent.QueryResult;
 import org.vaylorm.mattikagent.config.AgentConfig;
+import org.vaylorm.mattikagent.discord.publish.DiscordPublish;
 import org.vaylorm.mattikagent.quota.TokenQuotaManager;
 import org.vaylorm.mattikagent.security.SecurityManager;
 
@@ -49,6 +50,7 @@ public class DiscordSRVGateway implements DiscordGateway {
     private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, CompletableFuture<Void>> channelPipelines = new ConcurrentHashMap<>();
     private boolean subscribed = false;
+    private final DiscordPublish publishing;
 
     public DiscordSRVGateway(MattikAgentPlugin plugin, AgentEngine agentEngine, AgentConfig config, SecurityManager securityManager, TokenQuotaManager quotaManager, Logger logger) {
         this.plugin = plugin;
@@ -57,6 +59,7 @@ public class DiscordSRVGateway implements DiscordGateway {
         this.securityManager = securityManager;
         this.quotaManager = quotaManager;
         this.logger = logger;
+        this.publishing = new DiscordPublish(plugin, securityManager, quotaManager);
     }
 
     @Override
@@ -77,6 +80,7 @@ public class DiscordSRVGateway implements DiscordGateway {
 
     @Override
     public void shutdown() {
+        publishing.close();
         heartbeatScheduler.shutdownNow();
         if (subscribed) {
             try {
@@ -134,6 +138,7 @@ public class DiscordSRVGateway implements DiscordGateway {
         }
 
         String content = event.getMessage().getContentRaw().trim();
+        if (publishing.handle(event, content)) return;
 
         // 1. Проверка системных команд
         if (content.equalsIgnoreCase("!compact")) {

@@ -90,6 +90,10 @@ public class DiscordMessageListener extends ListenerAdapter {
         }
 
         String content = event.getMessage().getContentRaw().trim();
+        if (content.matches("(?is)^!publish(?:\\s.*)?$")) {
+            channel.sendMessage("Публикации MattikAgent доступны только через DiscordSRV.").queue();
+            return;
+        }
 
         if (content.equalsIgnoreCase("!compact")) {
             String sessionId = "discord_" + channelId;

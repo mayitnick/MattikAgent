@@ -25,7 +25,7 @@ import java.io.File;
  */
 public class MattikAgentPlugin extends JavaPlugin implements Listener {
 
-    private AgentConfig agentConfig;
+    private volatile AgentConfig agentConfig;
     private File serverRoot;
 
     private SecurityManager securityManager;

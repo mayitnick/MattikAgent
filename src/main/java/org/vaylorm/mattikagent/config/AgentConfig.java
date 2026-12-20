@@ -18,6 +18,8 @@ public class AgentConfig {
     private final boolean allowAllChannelMembers;
     private final boolean allowPublicChannel;
     private final String discordToken;
+    private final boolean discordPublishEnabled;
+    private final List<String> discordPublishDestinations;
     private final List<String> channelIds;
     private final List<String> allowedRoles;
     private final List<String> allowedUsers;
@@ -89,6 +91,9 @@ public class AgentConfig {
         this.channelIds = getStringList(discord, "channel_ids");
         this.allowedRoles = getStringList(discord, "allowed_roles");
         this.allowedUsers = getStringList(discord, "allowed_users");
+        Map<String, Object> publish = getSection(discord, "publish");
+        this.discordPublishEnabled = getBool(publish, "enabled", false);
+        this.discordPublishDestinations = List.copyOf(getStringList(publish, "destination_channel_ids"));
 
         Map<String, Object> llm = getSection(data, "llm");
         this.llmBaseUrl = getString(llm, "base_url", "http://127.0.0.1:8045/v1");
@@ -149,6 +154,8 @@ public class AgentConfig {
     public boolean isAllowAllChannelMembers() { return allowAllChannelMembers; }
     public boolean isAllowPublicChannel() { return allowPublicChannel; }
     public String getDiscordToken() { return discordToken; }
+    public boolean isDiscordPublishEnabled() { return discordPublishEnabled; }
+    public List<String> getDiscordPublishDestinations() { return discordPublishDestinations; }
     public List<String> getChannelIds() { return channelIds; }
     public List<String> getAllowedRoles() { return allowedRoles; }
     public List<String> getAllowedUsers() { return allowedUsers; }
