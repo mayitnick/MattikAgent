@@ -1,0 +1,11 @@
+Создай и настрой в plugins/ExecutableItems/items/Weapons/kitsune_blade.yml легендарный 'Клинок Девятихвостой Лисицы' (Kitsune Nine Tails Blade):
+- Незеритовый меч с itemModel: ei:uchigatana, красивым lore (&6&l, &e, &7), зачарованиями (SHARPNESS, UNBREAKING).
+- ПКМ: Кицунэ-би (PLAYER_RIGHT_CLICK) — волна огня душ вперед, поджог врагов и урон в радиусе 5 блоков, откат 8с со звуком лисицы.
+- Удар: Лисий Мираж (PLAYER_HIT_ENTITY, шанс 25%) — слабость и замедление цели на 3с, исцеление владельца на 4 HP.
+- Shift+ПКМ: Танец Девяти Хвостов (PLAYER_RIGHT_CLICK со sneak: true) — кольцо частиц пламени вокруг, отталкивание врагов (MOB_AROUND distance:6 throughBlocks:true FRONTDASH 0 -4), бафф скорости 2 и регенерации владельцу на 5с, откат 30с.
+Действуй решительно:
+1. Запиши готовый конфиг через write_config.
+2. Выполни перезагрузку через 'ei reload' (execute_command).
+3. Проверь логи через get_server_logs(lines=25), чтобы убедиться в чистой загрузке.
+4. Предоставь итоговый отчет и команду выдачи для игрока.
+exit

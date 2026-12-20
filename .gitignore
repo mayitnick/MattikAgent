@@ -1,0 +1,21 @@
+# Maven / build
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# Runtime-артефакты на сервере (не коммитим)
+plugins/
+backups/
+logs/
+*.log
+*.log.gz
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Логи падений JVM / Maven
+hs_err_pid*.log
+replay_pid*.log

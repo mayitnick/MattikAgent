@@ -1,0 +1,261 @@
+package org.vaylorm.mattikagent.config;
+
+import org.yaml.snakeyaml.Yaml;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.util.*;
+
+/**
+ * Типобезопасная конфигурация MattikAgent.
+ * Полностью независима от Bukkit: использует SnakeYAML для парсинга config.yml.
+ */
+public class AgentConfig {
+
+    private final boolean discordEnabled;
+    private final boolean useDiscordSrv;
+    private final boolean allowAllChannelMembers;
+    private final boolean allowPublicChannel;
+    private final String discordToken;
+    private final List<String> channelIds;
+    private final List<String> allowedRoles;
+    private final List<String> allowedUsers;
+
+    private volatile String llmBaseUrl;
+    private volatile String llmApiKey;
+    private volatile String llmModel;
+    private final double llmTemperature;
+    private final int llmMaxTokens;
+    private final int llmTimeoutSeconds;
+    private final int llmStepDelayMs;
+    private final String llmSystemPrompt;
+
+    private final List<String> allowedDirectories;
+    private final List<String> forbiddenFiles;
+    private final boolean backupBeforeEdit;
+    private final String backupFolder;
+    private final int maxLogLines;
+    private final int maxIterations;
+    private final int maxHistoryMessages;
+    private final int compactThreshold;
+    private final boolean autoCompactEnabled;
+
+    // Общий дедлайн задачи и лимит размера входных аргументов инструментов
+    private final int maxTaskDurationMinutes;
+    private final int maxToolArgumentChars;
+    private final boolean debugLogPayloads;
+
+    // Режим: "tiger" или "economy"
+    private volatile boolean tigerMode;
+
+    // Выборочное сжатие контекста (Selective Pruning) для режима economy
+    private final int pruningKeepRecentTools;
+    private final boolean pruningRetainReadConfigs;
+    private final int pruningMaxToolChars;
+
+    // Квоты токенов
+    private final boolean quotasEnabled;
+    private final int quotaWindowHours;
+    private final long quotaDefaultLimit;
+    private final Map<String, Long> quotaCustomUsers;
+    private final Map<String, Long> quotaCustomRoles;
+
+    public static AgentConfig fromFile(File file) {
+        if (file == null || !file.exists()) {
+            return fromMap(Map.of());
+        }
+        try (InputStream is = new FileInputStream(file)) {
+            Yaml yaml = new Yaml();
+            Map<String, Object> data = yaml.load(is);
+            return fromMap(data != null ? data : Map.of());
+        } catch (Exception e) {
+            return fromMap(Map.of());
+        }
+    }
+
+    public static AgentConfig fromMap(Map<String, Object> root) {
+        return new AgentConfig(root);
+    }
+
+    @SuppressWarnings("unchecked")
+    public AgentConfig(Map<String, Object> data) {
+        Map<String, Object> discord = getSection(data, "discord");
+        this.discordEnabled = getBool(discord, "enabled", true);
+        this.useDiscordSrv = getBool(discord, "use_discordsrv", true);
+        this.allowAllChannelMembers = getBool(discord, "allow_all_channel_members", true);
+        this.allowPublicChannel = getBool(discord, "allow_public_channel", false);
+        this.discordToken = getString(discord, "token", "");
+        this.channelIds = getStringList(discord, "channel_ids");
+        this.allowedRoles = getStringList(discord, "allowed_roles");
+        this.allowedUsers = getStringList(discord, "allowed_users");
+
+        Map<String, Object> llm = getSection(data, "llm");
+        this.llmBaseUrl = getString(llm, "base_url", "http://127.0.0.1:8045/v1");
+        this.llmApiKey = getString(llm, "api_key", "sk-antigravity");
+        this.llmModel = getString(llm, "model", "gemini-3.8-flash");
+        this.llmTemperature = getDouble(llm, "temperature", 0.45);
+        this.llmMaxTokens = getInt(llm, "max_tokens", 32768);
+        this.llmTimeoutSeconds = getInt(llm, "timeout_seconds", 300);
+        this.llmStepDelayMs = getInt(llm, "step_delay_ms", 1200);
+        this.llmSystemPrompt = getString(llm, "system_prompt", "You are the server assistant for Mattik.");
+
+        Map<String, Object> sec = getSection(data, "security");
+        this.allowedDirectories = getStringList(sec, "allowed_directories");
+        this.forbiddenFiles = getStringList(sec, "forbidden_files");
+        this.backupBeforeEdit = getBool(sec, "backup_before_edit", true);
+        this.backupFolder = getString(sec, "backup_folder", "backups/agent/");
+        this.maxLogLines = getInt(sec, "max_log_lines", 100);
+        this.maxIterations = getInt(sec, "max_iterations", 500);
+        this.maxTaskDurationMinutes = Math.max(1, getInt(sec, "max_task_minutes", 60));
+        this.maxToolArgumentChars = Math.max(1000, getInt(sec, "max_tool_argument_chars", 250000));
+        this.debugLogPayloads = getBool(sec, "debug_log_payloads", false);
+
+        Map<String, Object> agent = getSection(data, "agent");
+        this.maxHistoryMessages = getInt(agent, "max_history_messages", 20);
+        this.compactThreshold = getInt(agent, "compact_threshold", 16);
+        this.autoCompactEnabled = getBool(agent, "auto_compact", true);
+
+        String rawMode = getString(agent, "mode", "tiger");
+        this.tigerMode = rawMode.equalsIgnoreCase("tiger");
+
+        Map<String, Object> pruning = getSection(agent, "pruning");
+        this.pruningKeepRecentTools = Math.max(1, getInt(pruning, "keep_recent_tools", 2));
+        this.pruningRetainReadConfigs = getBool(pruning, "retain_read_configs", true);
+        this.pruningMaxToolChars = Math.max(2000, getInt(pruning, "max_tool_chars", 8000));
+
+        Map<String, Object> quotas = getSection(data, "quotas");
+        this.quotasEnabled = getBool(quotas, "enabled", true);
+        this.quotaWindowHours = getInt(quotas, "window_hours", 5);
+        this.quotaDefaultLimit = getLong(quotas, "default_limit_tokens", 2_000_000L);
+
+        Map<String, Long> customUsers = new HashMap<>();
+        Map<String, Object> usersSec = getSection(quotas, "custom_users");
+        for (Map.Entry<String, Object> e : usersSec.entrySet()) {
+            if (e.getValue() instanceof Number n) customUsers.put(e.getKey(), n.longValue());
+        }
+        this.quotaCustomUsers = Collections.unmodifiableMap(customUsers);
+
+        Map<String, Long> customRoles = new HashMap<>();
+        Map<String, Object> rolesSec = getSection(quotas, "custom_roles");
+        for (Map.Entry<String, Object> e : rolesSec.entrySet()) {
+            if (e.getValue() instanceof Number n) customRoles.put(e.getKey(), n.longValue());
+        }
+        this.quotaCustomRoles = Collections.unmodifiableMap(customRoles);
+    }
+
+    public boolean isDiscordEnabled() { return discordEnabled; }
+    public boolean isUseDiscordSrv() { return useDiscordSrv; }
+    public boolean isAllowAllChannelMembers() { return allowAllChannelMembers; }
+    public boolean isAllowPublicChannel() { return allowPublicChannel; }
+    public String getDiscordToken() { return discordToken; }
+    public List<String> getChannelIds() { return channelIds; }
+    public List<String> getAllowedRoles() { return allowedRoles; }
+    public List<String> getAllowedUsers() { return allowedUsers; }
+
+    public String getLlmBaseUrl() { return llmBaseUrl; }
+    public void setLlmBaseUrl(String url) { this.llmBaseUrl = url; }
+    public String getLlmApiKey() { return llmApiKey; }
+    public void setLlmApiKey(String key) { this.llmApiKey = key; }
+    public String getLlmModel() { return llmModel; }
+    public void setLlmModel(String model) { this.llmModel = model; }
+    public double getLlmTemperature() { return llmTemperature; }
+    public int getLlmMaxTokens() { return llmMaxTokens; }
+    public int getLlmTimeoutSeconds() { return llmTimeoutSeconds; }
+    public int getLlmStepDelayMs() { return llmStepDelayMs; }
+    public int getEffectiveStepDelayMs() { return tigerMode ? 0 : llmStepDelayMs; }
+    public String getLlmSystemPrompt() { return llmSystemPrompt; }
+
+    public List<String> getAllowedDirectories() { return allowedDirectories; }
+    public List<String> getForbiddenFiles() { return forbiddenFiles; }
+    public boolean isBackupBeforeEdit() { return backupBeforeEdit; }
+    public String getBackupFolder() { return backupFolder; }
+    public int getMaxLogLines() { return maxLogLines; }
+    public int getMaxIterations() { return maxIterations; }
+    public int getMaxTaskDurationMinutes() { return maxTaskDurationMinutes; }
+    public int getMaxToolArgumentChars() { return maxToolArgumentChars; }
+    public boolean isDebugLogPayloads() { return debugLogPayloads; }
+    public int getMaxHistoryMessages() { return maxHistoryMessages; }
+    public int getCompactThreshold() { return compactThreshold; }
+    public boolean isAutoCompactEnabled() { return autoCompactEnabled; }
+
+    public boolean isTigerMode() { return tigerMode; }
+    public void setTigerMode(boolean tiger) { this.tigerMode = tiger; }
+
+    public int getPruningKeepRecentTools() { return pruningKeepRecentTools; }
+    public boolean isPruningRetainReadConfigs() { return pruningRetainReadConfigs; }
+    public int getPruningMaxToolChars() { return pruningMaxToolChars; }
+
+    public boolean isQuotasEnabled() { return quotasEnabled; }
+    public int getQuotaWindowHours() { return quotaWindowHours; }
+    public long getQuotaDefaultLimit() { return quotaDefaultLimit; }
+    public Map<String, Long> getQuotaCustomUsers() { return quotaCustomUsers; }
+    public Map<String, Long> getQuotaCustomRoles() { return quotaCustomRoles; }
+
+    // Вспомогательные методы
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> getSection(Map<String, Object> map, String key) {
+        if (map == null) return Map.of();
+        Object val = map.get(key);
+        if (val instanceof Map<?, ?> m) return (Map<String, Object>) m;
+        return Map.of();
+    }
+
+    private static String getString(Map<String, Object> map, String key, String def) {
+        if (map == null) return def;
+        Object v = map.get(key);
+        return v != null ? String.valueOf(v) : def;
+    }
+
+    private static boolean getBool(Map<String, Object> map, String key, boolean def) {
+        if (map == null) return def;
+        Object v = map.get(key);
+        if (v instanceof Boolean b) return b;
+        if (v != null) return Boolean.parseBoolean(v.toString());
+        return def;
+    }
+
+    private static int getInt(Map<String, Object> map, String key, int def) {
+        if (map == null) return def;
+        Object v = map.get(key);
+        if (v instanceof Number n) return n.intValue();
+        if (v != null) {
+            try { return Integer.parseInt(v.toString()); } catch (Exception ignored) {}
+        }
+        return def;
+    }
+
+    private static long getLong(Map<String, Object> map, String key, long def) {
+        if (map == null) return def;
+        Object v = map.get(key);
+        if (v instanceof Number n) return n.longValue();
+        if (v != null) {
+            try { return Long.parseLong(v.toString()); } catch (Exception ignored) {}
+        }
+        return def;
+    }
+
+    private static double getDouble(Map<String, Object> map, String key, double def) {
+        if (map == null) return def;
+        Object v = map.get(key);
+        if (v instanceof Number n) return n.doubleValue();
+        if (v != null) {
+            try { return Double.parseDouble(v.toString()); } catch (Exception ignored) {}
+        }
+        return def;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> getStringList(Map<String, Object> map, String key) {
+        if (map == null) return List.of();
+        Object v = map.get(key);
+        if (v instanceof List<?> list) {
+            List<String> res = new ArrayList<>();
+            for (Object item : list) {
+                if (item != null) res.add(String.valueOf(item));
+            }
+            return Collections.unmodifiableList(res);
+        }
+        return List.of();
+    }
+}

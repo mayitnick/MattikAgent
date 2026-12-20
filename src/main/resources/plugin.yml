@@ -1,0 +1,16 @@
+name: MattikAgent
+version: '1.0.0'
+main: org.vaylorm.mattikagent.MattikAgentPlugin
+api-version: '1.21'
+author: VayLorm
+description: Autonomous AI Agent Environment for Mattik Minecraft Server
+softdepend: [DiscordSRV]
+commands:
+  agent:
+    description: Взаимодействие с ИИ-агентом сервера Mattik
+    permission: mattikagent.admin
+    aliases: [ai, magent]
+permissions:
+  mattikagent.admin:
+    description: Полный доступ к командам ИИ-агента
+    default: op
