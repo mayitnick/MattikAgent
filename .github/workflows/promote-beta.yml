@@ -1,0 +1,162 @@
+name: Promote Beta to Stable
+
+# Ручной workflow: "повысить" бета-релиз до стабильного.
+# Запускается из GitHub: Actions -> Promote Beta to Stable -> Run workflow.
+#
+# Входные параметры:
+#   beta_tag   — тег беты (пусто = последняя бета с тегом *-beta.*)
+#   stable_tag — стабильный тег (пусто = выводится из тега беты: v1.0.0-beta.N -> v1.0.0)
+#   title      — заголовок стабильного релиза (пусто = авто)
+#   keep_beta  — оставить исходную бету (true) или удалить (false)
+#   dry_run    — только показать план, ничего не менять
+
+on:
+  workflow_dispatch:
+    inputs:
+      beta_tag:
+        description: "Тег беты (пусто = последняя бета)"
+        required: false
+        default: ""
+      stable_tag:
+        description: "Стабильный тег (пусто = из тега беты)"
+        required: false
+        default: ""
+      title:
+        description: "Заголовок стабильного релиза (пусто = авто)"
+        required: false
+        default: ""
+      keep_beta:
+        description: "Оставить исходную бету"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      dry_run:
+        description: "Dry-run (только показать план)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    name: Повысить бету до стабильного релиза
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      BETA_TAG: ${{ inputs.beta_tag }}
+      STABLE_TAG: ${{ inputs.stable_tag }}
+      TITLE: ${{ inputs.title }}
+      KEEP_BETA: ${{ inputs.keep_beta }}
+      DRY_RUN: ${{ inputs.dry_run }}
+
+    steps:
+      - name: Определить бета-релиз
+        id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$BETA_TAG" ]; then
+            BETA_TAG=$(gh release list --repo "$REPO" --limit 50 --json tagName,isPrerelease \
+              --jq '[.[] | select(.isPrerelease and (.tagName | test("-beta\\.")))] | first | .tagName')
+          fi
+          if [ -z "$BETA_TAG" ] || [ "$BETA_TAG" = "null" ]; then
+            echo "::error::Бета-релиз не найден."
+            exit 1
+          fi
+          echo "beta_tag=$BETA_TAG" >> "$GITHUB_OUTPUT"
+          echo "Найдена бета: $BETA_TAG"
+
+      - name: Определить стабильный тег и ассет
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          BETA_TAG="${{ steps.find.outputs.beta_tag }}"
+          if [ -z "$STABLE_TAG" ]; then
+            STABLE_TAG="${BETA_TAG%-beta.*}"
+          fi
+          if [ -z "$STABLE_TAG" ] || [ "$STABLE_TAG" = "$BETA_TAG" ]; then
+            echo "::error::Не удалось вывести стабильный тег. Укажите stable_tag."
+            exit 1
+          fi
+          ASSET=$(gh release view "$BETA_TAG" --repo "$REPO" --json assets \
+            --jq '[.assets[] | select(.name | endswith(".jar"))][0].name')
+          if [ -z "$ASSET" ] || [ "$ASSET" = "null" ]; then
+            echo "::error::В бете $BETA_TAG нет JAR-ассета."
+            exit 1
+          fi
+          if [ -z "$TITLE" ]; then
+            TITLE="MattikAgent ${STABLE_TAG#v}"
+          fi
+          echo "stable_tag=$STABLE_TAG" >> "$GITHUB_OUTPUT"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "План: $BETA_TAG -> $STABLE_TAG (ассет: $ASSET, заголовок: $TITLE)"
+
+      - name: Показать план (dry-run)
+        if: ${{ env.DRY_RUN == 'true' }}
+        shell: bash
+        run: |
+          echo "🧪 DRY-RUN: ничего не изменено."
+          echo "   Бета:        ${{ steps.find.outputs.beta_tag }}"
+          echo "   Стабильный:  ${{ steps.plan.outputs.stable_tag }}"
+          echo "   Заголовок:   ${{ steps.plan.outputs.title }}"
+          echo "   Ассет:       ${{ steps.plan.outputs.asset }}"
+          echo "   Удалить бету: $([ "$KEEP_BETA" = "true" ] && echo нет || echo да)"
+
+      - name: Скачать JAR из беты
+        if: ${{ env.DRY_RUN != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "${{ steps.find.outputs.beta_tag }}" --repo "$REPO" \
+            --pattern "${{ steps.plan.outputs.asset }}" --dir "$RUNNER_TEMP" --clobber
+          ls -la "$RUNNER_TEMP"
+
+      - name: Создать или обновить стабильный релиз
+        if: ${{ env.DRY_RUN != 'true' }}
+        shell: bash
+        env:
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+          ASSET_NAME: ${{ steps.plan.outputs.asset }}
+          BETA_TAG: ${{ steps.find.outputs.beta_tag }}
+          TITLE: ${{ steps.plan.outputs.title }}
+        run: |
+          set -euo pipefail
+          FILE="$RUNNER_TEMP/$ASSET_NAME"
+
+          BETA_BODY=$(gh release view "$BETA_TAG" --repo "$REPO" --json body --jq .body)
+          NOTES=$(printf 'Стабильный релиз (повышен из беты `%s`).\n\n%s' "$BETA_TAG" "$BETA_BODY")
+
+          if gh release view "$STABLE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "📦 Релиз $STABLE_TAG уже есть — обновляю ассет..."
+            gh release delete-asset "$STABLE_TAG" "$ASSET_NAME" --repo "$REPO" --yes || true
+            gh release upload "$STABLE_TAG" "$FILE" --repo "$REPO"
+          else
+            echo "🆕 Создаю стабильный релиз $STABLE_TAG..."
+            gh release create "$STABLE_TAG" "$FILE" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+          fi
+
+      - name: Удалить исходную бету
+        if: ${{ env.DRY_RUN != 'true' && env.KEEP_BETA != 'true' }}
+        shell: bash
+        env:
+          BETA_TAG: ${{ steps.find.outputs.beta_tag }}
+        run: |
+          set -euo pipefail
+          gh release delete "$BETA_TAG" --repo "$REPO" --yes
+          echo "🗑️  Бета $BETA_TAG удалена."
+
+      - name: Итог
+        shell: bash
+        run: |
+          echo "✅ Готово: https://github.com/$REPO/releases/tag/${{ steps.plan.outputs.stable_tag }}"
