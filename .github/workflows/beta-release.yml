@@ -47,24 +47,33 @@ jobs:
         id: ver
         run: |
           VER=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
+          BETA_TAG="v${VER}-beta.${{ github.run_number }}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "Тег беты: v${VER}-beta.${{ github.run_number }}"
+          echo "beta_tag=$BETA_TAG" >> "$GITHUB_OUTPUT"
+          echo "asset=mattik-agent-${VER}-beta.${{ github.run_number }}.jar" >> "$GITHUB_OUTPUT"
+          echo "Тег беты: $BETA_TAG"
+
+      - name: Переименовать JAR с именем беты
+        run: |
+          cp "target/mattik-agent-${{ steps.ver.outputs.version }}.jar" \
+             "target/${{ steps.ver.outputs.asset }}"
+          ls -la target/*.jar
 
       - name: Создать pre-release с бета-тегом
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.version }}-beta.${{ github.run_number }}
+          tag_name: ${{ steps.ver.outputs.beta_tag }}
           name: "MattikAgent ${{ steps.ver.outputs.version }} (beta #${{ github.run_number }})"
           prerelease: true
           generate_release_notes: true
-          files: target/mattik-agent-${{ steps.ver.outputs.version }}.jar
+          files: target/${{ steps.ver.outputs.asset }}
           body: |
             🧪 **Бета-сборка** из коммита `${{ github.sha }}`.
 
             - Ветка: `${{ github.ref_name }}`
             - Автор: @${{ github.actor }}
             - Номер бета-сборки: **#${{ github.run_number }}**
-            - Артефакт: `mattik-agent-${{ steps.ver.outputs.version }}.jar`
+            - Артефакт: `${{ steps.ver.outputs.asset }}`
 
             > Это предрелиз. Для стабильной версии снимите отметку *pre-release*
             > у выбранной беты или создайте отдельный релиз.

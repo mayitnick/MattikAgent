@@ -116,10 +116,13 @@ jobs:
       - name: Скачать JAR из беты
         if: ${{ env.DRY_RUN != 'true' }}
         shell: bash
+        env:
+          BETA_TAG: ${{ steps.find.outputs.beta_tag }}
+          ASSET_NAME: ${{ steps.plan.outputs.asset }}
         run: |
           set -euo pipefail
-          gh release download "${{ steps.find.outputs.beta_tag }}" --repo "$REPO" \
-            --pattern "${{ steps.plan.outputs.asset }}" --dir "$RUNNER_TEMP" --clobber
+          gh release download "$BETA_TAG" --repo "$REPO" \
+            --pattern "$ASSET_NAME" --dir "$RUNNER_TEMP" --clobber
           ls -la "$RUNNER_TEMP"
 
       - name: Создать или обновить стабильный релиз
@@ -132,18 +135,24 @@ jobs:
           TITLE: ${{ steps.plan.outputs.title }}
         run: |
           set -euo pipefail
-          FILE="$RUNNER_TEMP/$ASSET_NAME"
+          SRC="$RUNNER_TEMP/$ASSET_NAME"
+          # Имя стабильного ассета: mattik-agent-<версия>.jar (без -beta.N)
+          STABLE_ASSET=$(printf '%s' "$ASSET_NAME" | sed -E 's/-beta\.[^/]*(\.[A-Za-z0-9]+)$/\1/')
+          DEST="$RUNNER_TEMP/$STABLE_ASSET"
+          mv "$SRC" "$DEST"
+          echo "Ассет для релиза: $STABLE_ASSET"
 
           BETA_BODY=$(gh release view "$BETA_TAG" --repo "$REPO" --json body --jq .body)
           NOTES=$(printf 'Стабильный релиз (повышен из беты `%s`).\n\n%s' "$BETA_TAG" "$BETA_BODY")
 
           if gh release view "$STABLE_TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "📦 Релиз $STABLE_TAG уже есть — обновляю ассет..."
+            gh release delete-asset "$STABLE_TAG" "$STABLE_ASSET" --repo "$REPO" --yes || true
             gh release delete-asset "$STABLE_TAG" "$ASSET_NAME" --repo "$REPO" --yes || true
-            gh release upload "$STABLE_TAG" "$FILE" --repo "$REPO"
+            gh release upload "$STABLE_TAG" "$DEST" --repo "$REPO"
           else
             echo "🆕 Создаю стабильный релиз $STABLE_TAG..."
-            gh release create "$STABLE_TAG" "$FILE" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+            gh release create "$STABLE_TAG" "$DEST" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
           fi
 
       - name: Удалить исходную бету

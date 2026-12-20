@@ -68,21 +68,29 @@ Write-Host "⬆️  Повышаю: $BetaTag  →  $StableTag"
 Write-Host "   Заголовок: $Title"
 Write-Host "   Ассет:     $($asset.name)"
 
+# Имя стабильного ассета: mattik-agent-<версия>.jar (без -beta.N)
+$stableAssetName = $asset.name -replace "-beta\.[^.]*(\.[A-Za-z0-9]+)$", '$1'
+Write-Host "   В стабильном релизе: $stableAssetName"
+
 if ($DryRun) {
     Write-Host "🧪 DryRun: ничего не изменено."
     exit 0
 }
 
-$tmp = Join-Path $env:TEMP $asset.name
 Write-Host "⬇️  Скачиваю ассет..."
 Gh release download $BetaTag --repo $Repo --pattern $asset.name --dir $env:TEMP --clobber
+$tmp = Join-Path $env:TEMP $stableAssetName
+Move-Item -Force (Join-Path $env:TEMP $asset.name) $tmp
 
 $exists = $false
 try { Gh release view $StableTag --repo $Repo *> $null; $exists = $true } catch { $exists = $false }
 
 if ($exists) {
     Write-Host "📦 Стабильный релиз $StableTag уже есть — обновляю ассет..."
-    Gh release delete-asset $StableTag $asset.name --repo $Repo --yes | Out-Null
+    Gh release delete-asset $StableTag $stableAssetName --repo $Repo --yes | Out-Null
+    if ($stableAssetName -ne $asset.name) {
+        Gh release delete-asset $StableTag $asset.name --repo $Repo --yes 2>$null | Out-Null
+    }
     Gh release upload $StableTag $tmp --repo $Repo | Out-Null
 } else {
     Write-Host "🆕 Создаю стабильный релиз $StableTag..."
