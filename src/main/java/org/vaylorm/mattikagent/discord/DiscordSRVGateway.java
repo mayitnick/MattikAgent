@@ -44,6 +44,7 @@ public class DiscordSRVGateway implements DiscordGateway {
 
     private final MattikAgentPlugin plugin;
     private final AgentEngine agentEngine;
+    private final AttachmentReview attachmentReview;
     private final AgentConfig config;
     private final SecurityManager securityManager;
     private final TokenQuotaManager quotaManager;
@@ -60,6 +61,7 @@ public class DiscordSRVGateway implements DiscordGateway {
         this.securityManager = securityManager;
         this.quotaManager = quotaManager;
         this.logger = logger;
+        this.attachmentReview = new AttachmentReview(config, logger);
         this.publishing = new DiscordPublish(plugin, securityManager, quotaManager);
     }
 
@@ -82,6 +84,7 @@ public class DiscordSRVGateway implements DiscordGateway {
     @Override
     public void shutdown() {
         publishing.close();
+        attachmentReview.stopAll();
         heartbeatScheduler.shutdownNow();
         if (subscribed) {
             try {
@@ -139,6 +142,8 @@ public class DiscordSRVGateway implements DiscordGateway {
         }
 
         String content = event.getMessage().getContentRaw().trim();
+        boolean hasAttachments = !event.getMessage().getAttachments().isEmpty();
+        if (content.isEmpty() && !hasAttachments) return;
         if (publishing.handle(event, content)) return;
 
         // 1. Проверка системных команд
@@ -152,6 +157,10 @@ public class DiscordSRVGateway implements DiscordGateway {
 
         if (content.equalsIgnoreCase("!stop") || content.equalsIgnoreCase("!cancel")) {
             String sessionId = "discord_" + channelId;
+            if (attachmentReview.stop(sessionId)) {
+                channel.sendMessage("⏹️ Останавливаю разбор вложений.").queue();
+                return;
+            }
             agentEngine.cancelTask(sessionId);
             channel.sendMessage("⏹️ **Сигнал экстренной остановки отправлен агенту.** Текущая задача немедленно прерывается...").queue();
             return;
@@ -159,6 +168,10 @@ public class DiscordSRVGateway implements DiscordGateway {
 
         if (content.equalsIgnoreCase("!softstop") || content.equalsIgnoreCase("!pause") || content.equalsIgnoreCase("!wrapup")) {
             String sessionId = "discord_" + channelId;
+            if (attachmentReview.stop(sessionId)) {
+                channel.sendMessage("⏹️ Останавливаю разбор вложений. Серверные действия не запускались.").queue();
+                return;
+            }
             agentEngine.requestSoftStop(sessionId);
             channel.sendMessage("🛑 **Сигнал мягкого останова отправлен агенту.** Агент завершает шаги и формирует подробный отчёт с вопросами...").queue();
             return;
@@ -229,6 +242,9 @@ public class DiscordSRVGateway implements DiscordGateway {
         String sessionId = "discord_" + channelId;
 
         DialogueTurn turn = agentEngine.captureDialogueTurn("discord:" + userId, event.getMessage().getId());
+        List<AttachmentReview.File> attachments = event.getMessage().getAttachments().stream()
+                .map(file -> new AttachmentReview.File(file.getFileName(), file.getUrl(), file.getSize()))
+                .toList();
 
         // Очередь задач на уровне канала для исключения состояния гонки
         channelPipelines.compute(channelId, (k, currentChain) -> {
@@ -238,7 +254,7 @@ public class DiscordSRVGateway implements DiscordGateway {
 
             return previous.thenComposeAsync(v -> {
                 CompletableFuture<Void> stepFut = new CompletableFuture<>();
-                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut, turn);
+                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut, turn, attachments);
                 return stepFut;
             }).exceptionally(ex -> {
                 plugin.getLogger().severe("[DiscordSRVGateway] Необработанная ошибка в очереди задач: " + ex.getMessage());
@@ -248,7 +264,7 @@ public class DiscordSRVGateway implements DiscordGateway {
     }
 
     private void executeAgentQuery(TextChannel channel, String content, String authorContext, String sessionId,
-                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut, DialogueTurn turn) {
+                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut, DialogueTurn turn, List<AttachmentReview.File> attachments) {
         // Отправляем стартовое сообщение
         EmbedBuilder initEmbed = new EmbedBuilder();
         initEmbed.setTitle("⚡ Mattik AI Agent • Выполнение задачи...");
@@ -327,7 +343,7 @@ public class DiscordSRVGateway implements DiscordGateway {
                 }
             };
 
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, progressListener, turn)
+            runQuery(sessionId, content, authorContext, progressListener, turn, attachments)
                     .whenComplete((res, throwable) -> {
                         heartbeatTask.cancel(false);
                         stepFut.complete(null);
@@ -349,7 +365,7 @@ public class DiscordSRVGateway implements DiscordGateway {
                         }
                     });
         }, failure -> {
-            agentEngine.processQueryWithResult(sessionId, content, authorContext, null, turn)
+            runQuery(sessionId, content, authorContext, null, turn, attachments)
                     .whenComplete((res, throwable) -> {
                         stepFut.complete(null);
                         try {
@@ -370,6 +386,15 @@ public class DiscordSRVGateway implements DiscordGateway {
                         }
                     });
         });
+    }
+
+    private CompletableFuture<QueryResult> runQuery(String sessionId, String content, String authorContext,
+            AgentProgressListener listener, DialogueTurn turn, List<AttachmentReview.File> attachments) {
+        if (attachments.isEmpty()) {
+            return agentEngine.processQueryWithResult(sessionId, content, authorContext, listener, turn);
+        }
+        if (listener != null) listener.onProgress("Читаю вложения...", List.of());
+        return attachmentReview.submit(sessionId, content, attachments);
     }
 
     private void sendFinalResponse(TextChannel channel, Message progressMsg, Message heartbeatMsg, QueryResult result, String authorName, String userId, List<String> userRoles) {
