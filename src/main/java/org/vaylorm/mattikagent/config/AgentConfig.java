@@ -42,6 +42,7 @@ public class AgentConfig {
     private final int maxIterations;
     private final int maxHistoryMessages;
     private final ZoneId dialogueZone;
+    private final boolean developerFeedbackEnabled;
     private final int compactThreshold;
     private final boolean autoCompactEnabled;
 
@@ -120,6 +121,7 @@ public class AgentConfig {
 
         Map<String, Object> agent = getSection(data, "agent");
         this.maxHistoryMessages = getInt(agent, "max_history_messages", 20);
+        this.developerFeedbackEnabled = getBool(getSection(agent, "developer_feedback"), "enabled", false);
         String zone = getString(agent, "dialogue_timezone", "UTC").trim();
         if (!ZoneId.getAvailableZoneIds().contains(zone) && !zone.equals("UTC")) {
             java.util.logging.Logger.getLogger(AgentConfig.class.getName())
@@ -193,6 +195,7 @@ public class AgentConfig {
     public boolean isDebugLogPayloads() { return debugLogPayloads; }
     public int getMaxHistoryMessages() { return maxHistoryMessages; }
     public ZoneId getDialogueZone() { return dialogueZone; }
+    public boolean isDeveloperFeedbackEnabled() { return developerFeedbackEnabled; }
     public int getCompactThreshold() { return compactThreshold; }
     public boolean isAutoCompactEnabled() { return autoCompactEnabled; }
 

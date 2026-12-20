@@ -121,6 +121,8 @@ public class MattikAgentPlugin extends JavaPlugin implements Listener {
         toolRegistry.register(new InspectArchiveTool(securityManager));
         toolRegistry.register(new LoadSkillTool(skillManager));
         toolRegistry.register(new SaveSkillTool(skillManager));
+        DeveloperFeedbackTool.registerIfEnabled(toolRegistry, getDataFolder().toPath(),
+                () -> agentConfig.isDeveloperFeedbackEnabled());
     }
 
     @EventHandler

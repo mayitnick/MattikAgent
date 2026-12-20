@@ -118,6 +118,10 @@ security:
 agent:
   # IANA timezone for dialogue dates; e.g. Europe/Moscow. UTC by default.
   dialogue_timezone: "UTC"
+  # Короткие заметки агента разработчику: что помогло, чего не хватило, идеи.
+  # Записываются только локально в developer-feedback.log; наружу ничего не отправляется.
+  developer_feedback:
+    enabled: false
   # ========================================================
   #   Режим работы агента
   #   tiger   — максимальная сообразительность: полный контекст,
