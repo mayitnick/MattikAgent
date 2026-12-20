@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Тесты и сборка (JDK 21)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонировать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Установить JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Прогнать тесты и собрать fat-jar
+        run: mvn -B -ntp clean package
+
+      - name: Загрузить артефакт сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: mattik-agent-jar
+          path: target/mattik-agent-1.0.0.jar
+          if-no-files-found: error

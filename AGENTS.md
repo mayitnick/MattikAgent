@@ -59,11 +59,21 @@ src/main/resources/
 └── config.yml                      # Конфигурация по умолчанию (discord, llm, security, agent, quotas)
 
 src/test/java/org/vaylorm/mattikagent/
-├── security/FileSecurityTest.java    # Тесты sandbox, обхода корня, симлинков и уникальности бэкапов
-├── security/DiscordAccessPolicyTest.java # Тесты политики доступа Discord
-├── agent/EconomyPruningTest.java     # Тесты pruning, усечения, smartCompact
-└── diagnostics/AgentDebugLoggerTest.java # Тест ротации и GZIP-архивации debug-лога
+├── agent/EconomyPruningTest.java      # Тесты pruning, усечения, smartCompact
+├── config/AgentConfigTest.java        # Значения по умолчанию и парсинг config.yml
+├── diagnostics/AgentDebugLoggerTest.java # Ротация и GZIP-архивация debug-лога
+├── quota/TokenQuotaManagerTest.java   # Резервация квот
+├── security/DiscordAccessPolicyTest.java # Политика доступа Discord
+├── security/FileSecurityTest.java     # Sandbox, обход корня, симлинки, уникальность бэкапов
+├── tools/ToolArgsHelperTest.java      # Извлечение алиасов аргументов
+└── tools/impl/FileToolsTest.java      # read_config, edit_file, rollback, YamlTextPatcher
+
+.github/workflows/ci.yml               # GitHub Actions: тесты + сборка fat-jar на JDK 21
 ```
+
+> ⚠️ `PatchYamlConfigTool.execute` с fallback на Bukkit `YamlConfiguration` в unit-тестах
+> падает из-за конфликта версий SnakeYAML (Paper vs test classpath). Поэтому точечный
+> текстовый патч вынесен в `YamlTextPatcher` и тестируется отдельно.
 
 ## Точки входа и ключевые потоки
 1. **Paper-плагин (`MattikAgentPlugin.onEnable`)**: загружает `config.yml` в `AgentConfig`, инициализирует `SecurityManager`, `BackupManager`, `SkillManager`, `ToolRegistry` (17 инструментов), `LLMClient`, `AgentEngine`, `TokenQuotaManager`, запускает `DiscordManager` и регистрирует команду `/agent`.
@@ -84,6 +94,7 @@ src/test/java/org/vaylorm/mattikagent/
   ```powershell
   java -jar target/mattik-agent-1.0.0.jar --dir "путь/к/серверу"
   ```
+- **CI (GitHub Actions):** `.github/workflows/ci.yml` — на push/PR в `main` прогоняет тесты и собирает `mattik-agent-1.0.0.jar` на JDK 21 (Temurin), затем загружает JAR как артефакт.
 
 ## Конвенции и важные нюансы
 - **Релокация пакетов в `pom.xml`:** `maven-shade-plugin` переносит `net.dv8tion.jda`, `okhttp3`, `okio`, `com.fasterxml.jackson`, `org.apache.commons.collections4`, `org.yaml.snakeyaml` в `org.vaylorm.mattikagent.lib.*`, чтобы не конфликтовать с Paper и другими плагинами.
@@ -93,5 +104,5 @@ src/test/java/org/vaylorm/mattikagent/
 - **Секреты:** никогда не хардкодить и не коммитить реальные значения `discord.token`, `llm.api_key` и `rcon.password` из `server.properties`.
 - **Детали безопасности:** известные ограничения, границы доверия и актуальная сводка статусов (раздел 12) описаны в `AUDIT_REPORT.md`.
 - **Концепции и инварианты:** `docs/CONCEPTS.md` (объясняет, как устроен агент и чего нельзя ломать).
-- **Актуально открытые технические пункты (на 2026-12-20):** приоритетные пункты аудита закрыты; остаются только документационные расхождения (D-01/D-04/D-05) и отсутствие интеграционных тестов/CI (D-06). Подробности — `AUDIT_REPORT.md`, раздел 12.
+- **Актуально открытые технические пункты (на 2026-12-20):** приоритетные пункты аудита закрыты; CI (GitHub Actions) и 27 unit-тестов добавлены; остаются документационные расхождения (D-01/D-04/D-05) и отсутствие интеграционных тестов на живом Paper/Discord (D-06). Подробности — `AUDIT_REPORT.md`, раздел 12.
 - **Намеренно не «чинится»:** `execute_command` без allowlist (C-02) и открытый доверенный канал по умолчанию (C-01) — см. соглашение о доверии выше.

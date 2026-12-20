@@ -9,8 +9,6 @@ import org.vaylorm.mattikagent.tools.AgentTool;
 import org.vaylorm.mattikagent.tools.ToolArgsHelper;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -99,15 +97,17 @@ public class PatchYamlConfigTool implements AgentTool {
         // Создаем резервную копию
         File backup = backupManager.createBackup(file);
 
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         Object parsedValue = parseValue(valElem);
-        Object oldValue = yaml.get(key);
-
-        // Сначала пробуем точечный текстовый патч: сохраняет комментарии и форматирование.
-        boolean patchedTextually = tryPatchYamlText(file, key, valElem);
+        Object oldValue;
+        boolean patchedTextually = YamlTextPatcher.patchScalar(file, key, valElem);
         if (!patchedTextually) {
+            // Fallback: полный перепис YAML через Bukkit YamlConfiguration
+            YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+            oldValue = yaml.get(key);
             yaml.set(key, parsedValue);
             yaml.save(file);
+        } else {
+            oldValue = "изменено точечно (см. бэкап)";
         }
 
         result.addProperty("success", true);
@@ -121,75 +121,6 @@ public class PatchYamlConfigTool implements AgentTool {
         }
 
         return result;
-    }
-
-    /**
-     * Точечно заменяет значение простого ключа в тексте YAML, не трогая комментарии
-     * и остальное форматирование. Возвращает true, если замена сделана.
-     */
-    private boolean tryPatchYamlText(File file, String keyPath, JsonElement valElem) {
-        if (keyPath == null || keyPath.isBlank() || valElem == null || valElem.isJsonNull()) return false;
-        if (valElem.isJsonObject() || valElem.isJsonArray()) return false;
-        String newValueText = scalarToYamlText(valElem);
-        if (newValueText == null) return false;
-
-        try {
-            List<String> lines = new ArrayList<>(Files.readAllLines(file.toPath(), StandardCharsets.UTF_8));
-            String[] parts = keyPath.split("\\.");
-            int searchFrom = 0;
-
-            for (int partIdx = 0; partIdx < parts.length; partIdx++) {
-                String part = parts[partIdx].trim();
-                String expectedIndent = "  ".repeat(partIdx);
-                boolean isLast = partIdx == parts.length - 1;
-                int found = -1;
-
-                for (int i = searchFrom; i < lines.size(); i++) {
-                    String raw = lines.get(i);
-                    String stripped = raw.stripLeading();
-                    int indent = raw.length() - stripped.length();
-                    if (!stripped.startsWith(part + ":") && !stripped.startsWith(part + " :")) continue;
-                    if (indent != partIdx * 2) continue;
-                    found = i;
-                    break;
-                }
-                if (found < 0) return false;
-
-                if (isLast) {
-                    String raw = lines.get(found);
-                    String stripped = raw.stripLeading();
-                    int indent = raw.length() - stripped.length();
-                    int colon = stripped.indexOf(':');
-                    String rest = stripped.substring(colon + 1);
-                    // Сохраняем возможный комментарий после значения
-                    String comment = "";
-                    int commentIdx = rest.indexOf('#');
-                    if (commentIdx >= 0) {
-                        comment = " " + rest.substring(commentIdx).trim();
-                    }
-                    lines.set(found, " ".repeat(indent) + part + ": " + newValueText + comment);
-                    Files.write(file.toPath(), lines, StandardCharsets.UTF_8);
-                    return true;
-                }
-                searchFrom = found + 1;
-            }
-        } catch (Exception ignored) {
-            return false;
-        }
-        return false;
-    }
-
-    private String scalarToYamlText(JsonElement elem) {
-        if (elem.isJsonPrimitive()) {
-            var prim = elem.getAsJsonPrimitive();
-            if (prim.isBoolean() || prim.isNumber()) return prim.getAsString();
-            String s = prim.getAsString();
-            if (s.isEmpty() || s.contains(": ") || s.contains(" #") || s.startsWith("-") || s.startsWith("@") || s.startsWith("`")) {
-                return "\"" + s.replace("\"", "\\\"") + "\"";
-            }
-            return s;
-        }
-        return null;
     }
 
     private Object parseValue(JsonElement elem) {

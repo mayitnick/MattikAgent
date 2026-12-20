@@ -6,6 +6,7 @@
 > правит YAML, перезагружает плагин, проверяет логи и отчитывается, что всё работает.
 
 <p align="center">
+  <a href="https://github.com/mayitnick/MattikAgent/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mayitnick/MattikAgent/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <img alt="Java" src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white">
   <img alt="Paper" src="https://img.shields.io/badge/Paper-1.21.1-4B9CD3?logo=minecraft&logoColor=white">
   <img alt="Maven" src="https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven&logoColor=white">
@@ -209,7 +210,9 @@ mvn test              # только тесты
 
 Итоговый JAR с зависимостями: `target/mattik-agent-1.0.0.jar`.
 
-> Сейчас в репозитории **14 unit-тестов** (sandbox, RBAC, pruning, квоты, диагностика).
+> Сейчас в репозитории **27 unit-тестов** (sandbox, RBAC, pruning, квоты, диагностика,
+> конфиг, файловые инструменты, YAML-патчер). В CI на GitHub Actions (`.github/workflows/ci.yml`)
+> тесты и сборка fat-jar запускаются автоматически на каждый push и PR в `main`.
 > Интеграционных тестов на живом Paper/Discord пока нет.
 
 ---

@@ -702,6 +702,20 @@ M-14 исправлены 2026-12-20 (см. ниже).
 - **Проверка:** `mvnw.cmd -B -ntp test` (JDK 21.0.8): 12 тестов, 0 ошибок, BUILD SUCCESS.
   Paper/Discord/реальный LLM не проверялись.
 
+### GitHub Actions CI и расширение unit-тестов, 2026-12-20
+
+- Добавлен workflow `.github/workflows/ci.yml`: на `push`/`pull_request` в `main` —
+  `actions/setup-java@v4` (Temurin JDK 21) и `mvn -B -ntp clean package` (тесты + сборка
+  `mattik-agent-1.0.0.jar`), затем загрузка JAR как артефакта.
+- Новые unit-тесты: `AgentConfigTest` (дефолты и парсинг), `ToolArgsHelperTest` (алиасы
+  аргументов), `FileToolsTest` (`read_config` постранично и маскировка секретов, `edit_file`,
+  `rollback_file`, запрет выхода из sandbox, точечный YAML-патч).
+- **Попутно:** точечный текстовый патч YAML вынесен в `YamlTextPatcher.patchScalar`;
+  `PatchYamlConfigTool` сначала пробует его, и только при неудаче падает на Bukkit
+  `YamlConfiguration` (в unit-тестах Bukkit YAML падал из-за конфликта SnakeYAML — теперь
+  тест не трогает эту ветку).
+- **Проверка:** локально 27 тестов, 0 ошибок, BUILD SUCCESS. GitHub Actions — по факту push.
+
 Проверка сборки: Windows, Microsoft JDK 21.0.8, `mvnw.cmd -B -ntp package`
 с ограничением heap Maven 384 МБ — успешно, 7 тестов без пропусков; получен
 `target/mattik-agent-1.0.0-SNAPSHOT.jar`. Maven Shade сообщил о пересечении
@@ -746,7 +760,7 @@ M-14 исправлены 2026-12-20 (см. ниже).
 
 ### Открыто (средний приоритет)
 - **D-01, D-04, D-05** — расхождения в документации (allowlist, списки моделей, README).
-- **D-06** — недостаточное покрытие тестами (12 unit-тестов; интеграционных и CI нет).
+- **D-06 (частично)** — 27 unit-тестов и CI на GitHub Actions добавлены; интеграционных тестов на живом Paper/Discord по-прежнему нет.
 
 ### Проверка (2026-12-20)
 - `mvnw.cmd -B -ntp test` на `C:\Users\VayLormLaptop\.jdks\ms-21.0.8` (JDK 21.0.8):
