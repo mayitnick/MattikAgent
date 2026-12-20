@@ -217,6 +217,31 @@ mvn test              # только тесты
 
 ---
 
+## 🧪 Релизы и бета-сборки
+
+- **Стабильные релизы** — теги `v1.0.0`, `v1.1.0`, … с приложенным `mattik-agent-<версия>.jar`.
+- **Бета-сборки** — автоматически на **каждый push в `main`**: workflow
+  `.github/workflows/beta-release.yml` собирает JAR, прогоняет тесты и публикует
+  **pre-release** с тегом `v<версия>-beta.<N>` (N — номер запуска GitHub Actions).
+  Их видно в разделе [Releases](https://github.com/mayitnick/MattikAgent/releases) с пометкой *Pre-release*.
+
+Когда бета готова стать стабильной — «повысьте» её скриптом
+[`scripts/promote-beta.ps1`](scripts/promote-beta.ps1):
+
+```powershell
+# последняя бета -> стабильный релиз v<версия>
+.\scripts\promote-beta.ps1
+
+# или конкретная бета, с ручным тегом и заголовком
+.\scripts\promote-beta.ps1 -BetaTag v1.0.0-beta.7 -StableTag v1.0.0 -Title "MattikAgent 1.0.0"
+```
+
+Скрипт берёт JAR из беты, создаёт/обновляет стабильный релиз и (по умолчанию)
+удаляет исходную бету. Флаг `-KeepBeta` оставит её, `-DryRun` покажет план без изменений.
+Требуется `gh` с `gh auth login`.
+
+---
+
 ## 📚 Документация
 
 | Документ | О чём |

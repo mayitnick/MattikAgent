@@ -1,0 +1,72 @@
+name: Beta Release
+
+# Собирает бета-версию на каждый push в main и публикует её как pre-release
+# с авто-инкрементом номера: v1.0.0-beta.<N>
+#
+# Как "повысить" последнюю бету до стабильного релиза:
+#   gh release view v1.0.0-beta.<N> --json assets
+#   gh release create v1.0.0 target/mattik-agent-1.0.0.jar \
+#       --title "MattikAgent 1.0.0" --notes "..."   # (перезалить/пересоздать)
+# или через веб-интерфейс GitHub: Releases -> выбранная бета -> Edit -> снять "pre-release".
+
+on:
+  push:
+    branches: [ main ]
+    # Не пересобирать бету для чисто документационных правок (опционально — можно убрать)
+    # paths-ignore:
+    #   - '**.md'
+    #   - 'docs/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+
+jobs:
+  beta:
+    name: Сборка и публикация беты
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонировать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Установить JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Прогнать тесты и собрать fat-jar
+        run: mvn -B -ntp clean package
+
+      - name: Прочитать версию из pom.xml
+        id: ver
+        run: |
+          VER=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Тег беты: v${VER}-beta.${{ github.run_number }}"
+
+      - name: Создать pre-release с бета-тегом
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}-beta.${{ github.run_number }}
+          name: MattikAgent ${{ steps.ver.outputs.version }} (beta #${{ github.run_number }})
+          prerelease: true
+          generate_release_notes: true
+          files: target/mattik-agent-${{ steps.ver.outputs.version }}.jar
+          body: |
+            🧪 **Бета-сборка** из коммита `${{ github.sha }}`.
+
+            - Ветка: `${{ github.ref_name }}`
+            - Автор: @${{ github.actor }}
+            - Номер бета-сборки: **#${{ github.run_number }}**
+            - Артефакт: `mattik-agent-${{ steps.ver.outputs.version }}.jar`
+
+            > Это предрелиз. Для стабильной версии снимите отметку *pre-release*
+            > у выбранной беты или создайте отдельный релиз.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

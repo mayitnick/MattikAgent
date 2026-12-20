@@ -95,6 +95,7 @@ src/test/java/org/vaylorm/mattikagent/
   java -jar target/mattik-agent-1.0.0.jar --dir "путь/к/серверу"
   ```
 - **CI (GitHub Actions):** `.github/workflows/ci.yml` — на push/PR в `main` прогоняет тесты и собирает `mattik-agent-1.0.0.jar` на JDK 21 (Temurin), затем загружает JAR как артефакт.
+- **Бета-релизы:** `.github/workflows/beta-release.yml` — на каждый push в `main` публикует pre-release `v<версия>-beta.<run_number>` с JAR. Повышение беты до стабильного релиза: `scripts/promote-beta.ps1` (требует `gh`).
 
 ## Конвенции и важные нюансы
 - **Релокация пакетов в `pom.xml`:** `maven-shade-plugin` переносит `net.dv8tion.jda`, `okhttp3`, `okio`, `com.fasterxml.jackson`, `org.apache.commons.collections4`, `org.yaml.snakeyaml` в `org.vaylorm.mattikagent.lib.*`, чтобы не конфликтовать с Paper и другими плагинами.
