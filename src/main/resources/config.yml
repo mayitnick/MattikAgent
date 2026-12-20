@@ -33,6 +33,11 @@ discord:
     - "Администратор"
     - "Модератор"
   allowed_users: []
+  # Только DiscordSRV. Источник должен быть приватным и явно перечисленным в channel_ids.
+  publish:
+    enabled: false
+    # Пусто = запрет всех публикаций; разрешены только текстовые каналы того же сервера Discord.
+    destination_channel_ids: []
 
 # Настройки подключения к LLM
 llm:
