@@ -143,7 +143,9 @@ mvn clean package  # Тесты и сборка JAR с зависимостям�
 <details>
 <summary><strong>Как публикуются релизы</strong></summary>
 
-[Бета-сборки](.github/workflows/beta-release.yml) автоматически публикуются при push в `main`. Для выпуска стабильной версии есть ручной workflow [Promote Beta to Stable](https://github.com/mayitnick/MattikAgent/actions/workflows/promote-beta.yml) и [PowerShell-скрипт](scripts/promote-beta.ps1). В обоих можно посмотреть план без изменений и сохранить исходную бету.
+[Бета-сборки](.github/workflows/beta-release.yml) автоматически публикуются при push в `main` как pre-release `v<версия>-beta.<N>` с артефактом `mattik-agent-<версия>-beta.<N>.jar`. Для выпуска стабильной версии есть ручной workflow [Promote Beta to Stable](https://github.com/mayitnick/MattikAgent/actions/workflows/promote-beta.yml) и [PowerShell-скрипт](scripts/promote-beta.ps1). В обоих можно посмотреть план без изменений и сохранить исходную бету.
+
+При повышении беты в стабильный релиз (например, `v1.0.0`) workflow создаёт релиз с ассетом `mattik-agent-1.0.0.jar`, затем **поднимает патч-версию** в `pom.xml` до `1.0.1` и коммитит `chore(release): v1.0.0` в `main`. Следующие беты идут уже как `v1.0.1-beta.N`, а следующий стабильный релиз — `v1.0.1`. Так каждый новый релиз прибавляет цифру в патч-версии.
 
 </details>
 

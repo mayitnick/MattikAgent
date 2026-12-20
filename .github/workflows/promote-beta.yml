@@ -59,6 +59,11 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run }}
 
     steps:
+      - name: Клонировать репозиторий
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Определить бета-релиз
         id: find
         shell: bash
@@ -169,3 +174,44 @@ jobs:
         shell: bash
         run: |
           echo "✅ Готово: https://github.com/$REPO/releases/tag/${{ steps.plan.outputs.stable_tag }}"
+
+      - name: Бампнуть патч-версию в pom.xml
+        if: ${{ env.DRY_RUN != 'true' }}
+        shell: bash
+        env:
+          STABLE_TAG: ${{ steps.plan.outputs.stable_tag }}
+        run: |
+          set -euo pipefail
+          # Из v1.0.0 получаем 1.0.0 и поднимаем патч: 1.0.0 -> 1.0.1
+          CUR="${STABLE_TAG#v}"
+          NEXT=$(printf '%s' "$CUR" | awk -F. '{ if (NF >= 3) printf "%s.%s.%d", $1, $2, $3 + 1; else print $0 }')
+          if [ "$NEXT" = "$CUR" ]; then
+            echo "⚠️  Тег $STABLE_TAG не в формате X.Y.Z — версию в pom.xml не меняю."
+            exit 0
+          fi
+          echo "🔧 Версия pom.xml: $CUR -> $NEXT"
+          python3 - "$CUR" "$NEXT" <<'PY'
+          import re, sys
+          cur, nxt = sys.argv[1], sys.argv[2]
+          path = "pom.xml"
+          with open(path, encoding="utf-8") as f:
+              text = f.read()
+          # Меняем только версию проекта (первый <version> после </artifactId> у <project>)
+          new_text, n = re.subn(
+              r'(<artifactId>mattik-agent</artifactId>\s*<version>)' + re.escape(cur) + r'(</version>)',
+              r'\g<1>' + nxt + r'\g<2>',
+              text,
+              count=1,
+          )
+          if n == 0:
+              raise SystemExit(f"Не найдена версия {cur} у artifactId mattik-agent")
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(new_text)
+          print(f"pom.xml: версия изменена на {nxt}")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pom.xml
+          git commit -m "chore(release): $STABLE_TAG"
+          git push
+          echo "📤 Коммит с новой версией отправлен в main."

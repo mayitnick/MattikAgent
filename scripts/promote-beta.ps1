@@ -102,4 +102,30 @@ if (-not $KeepBeta) {
     Gh release delete $BetaTag --repo $Repo --yes | Out-Null
 }
 
+# 4. Бампнуть патч-версию в pom.xml (v1.0.0 -> 1.0.1), чтобы следующий релиз был 1.0.1
+$curVer = $StableTag -replace '^v', ''
+if ($curVer -match '^\d+\.\d+\.\d+$') {
+    $parts = $curVer.Split('.')
+    $nextVer = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
+    if (Test-Path "pom.xml") {
+        Write-Host "🔧 Версия pom.xml: $curVer -> $nextVer"
+        $pom = [System.IO.File]::ReadAllText((Resolve-Path pom.xml), [System.Text.Encoding]::UTF8)
+        $pattern = "(<artifactId>mattik-agent</artifactId>\s*<version>)" + [regex]::Escape($curVer) + "(</version>)"
+        if ($pom -match $pattern) {
+            $pom = [regex]::Replace($pom, $pattern, "`${1}$nextVer`${2}", 1)
+            [System.IO.File]::WriteAllText((Resolve-Path pom.xml), $pom, (New-Object System.Text.UTF8Encoding($false)))
+            git add pom.xml
+            git commit -m "chore(release): $StableTag"
+            git push
+            Write-Host "📤 Коммит с новой версией отправлен в main."
+        } else {
+            Write-Host "⚠️  Не удалось найти версию $curVer в pom.xml — пропускаю бамп."
+        }
+    } else {
+        Write-Host "⚠️  pom.xml не найден рядом — пропускаю бамп версии."
+    }
+} else {
+    Write-Host "⚠️  Тег $StableTag не в формате X.Y.Z — версию не меняю."
+}
+
 Write-Host "✅ Готово: $StableTag  https://github.com/$Repo/releases/tag/$StableTag"

@@ -25,9 +25,15 @@ jobs:
       - name: Прогнать тесты и собрать fat-jar
         run: mvn -B -ntp clean package
 
+      - name: Прочитать версию из pom.xml
+        id: ver
+        run: |
+          VER=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
       - name: Загрузить артефакт сборки
         uses: actions/upload-artifact@v4
         with:
           name: mattik-agent-jar
-          path: target/mattik-agent-1.0.0.jar
+          path: target/mattik-agent-${{ steps.ver.outputs.version }}.jar
           if-no-files-found: error
