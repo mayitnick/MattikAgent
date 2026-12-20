@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.vaylorm.mattikagent.llm.LLMResponse;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -21,7 +23,7 @@ class AttachmentReviewTest {
     @Test
     void uploadWithoutCaptionSendsRealImageBytesAndAccountsForTokens() throws Exception {
         var sent = new AtomicReference<JsonArray>();
-        var app = new AttachmentReview((uri, limit) -> Base64.getDecoder().decode(PNG64), (messages, cancelled) -> {
+        var app = withBytes((uri, limit) -> Base64.getDecoder().decode(PNG64), (messages, cancelled) -> {
             sent.set(messages);
             return new LLMResponse("Вижу изображение.", List.of(), null, 71, 12, 83);
         });
@@ -40,19 +42,19 @@ class AttachmentReviewTest {
     @Test
     void captionAndLogTextReachModelTogetherWhileUnsupportedFileIsReported() throws Exception {
         var sent = new AtomicReference<JsonArray>();
-        var app = new AttachmentReview((uri, limit) -> "WARN сервер недоступен".getBytes(StandardCharsets.UTF_8),
+        var app = withBytes((uri, limit) -> "WARN сервер недоступен".getBytes(StandardCharsets.UTF_8),
                 (messages, cancelled) -> { sent.set(messages); return new LLMResponse("Проверь подключение.", List.of(), null); });
-        var result = app.submit("channel", "Что в логах?", List.of(file("server.log", 40), file("backup.zip", 100)))
+        var result = app.submit("channel", "Что в логах?", List.of(file("server.log", 40), file("backup.rar", 100)))
                 .get(5, TimeUnit.SECONDS);
         String content = sent.get().get(1).getAsJsonObject().get("content").getAsString();
         assertTrue(content.startsWith("Что в логах?"));
         assertTrue(content.contains("WARN сервер недоступен"));
-        assertTrue(result.content().contains("backup.zip (формат не поддерживается)"));
+        assertTrue(result.content().contains("backup.rar (формат не поддерживается)"));
     }
 
     @Test
     void textWithoutCaptionAlsoReachesModelAndTruncationIsDisclosed() throws Exception {
-        var app = new AttachmentReview((uri, limit) -> ("x".repeat(5000) + "not-sent").getBytes(StandardCharsets.UTF_8),
+        var app = withBytes((uri, limit) -> ("x".repeat(5000) + "not-sent").getBytes(StandardCharsets.UTF_8),
                 (messages, cancelled) -> {
                     String content = messages.get(1).getAsJsonObject().get("content").getAsString();
                     assertTrue(content.contains("опиши"));
@@ -65,7 +67,7 @@ class AttachmentReviewTest {
 
     @Test
     void badImagesOversizedFilesAndNonDiscordUrlsNeverReachTheModel() throws Exception {
-        var app = new AttachmentReview((uri, limit) -> new byte[] {1, 2, 3},
+        var app = withBytes((uri, limit) -> new byte[] {1, 2, 3},
                 (messages, cancelled) -> fail("model called for unreadable files"));
         var result = app.submit("channel", "Прочитай", List.of(file("fake.jpg", 3), file("large.txt", 200000),
                 new AttachmentReview.File("foreign.txt", "https://example.com/attachments/1/2/file.txt", 4),
@@ -91,16 +93,18 @@ class AttachmentReviewTest {
     @Test
     void streamingBoundsHoldEvenWithoutContentLength() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        assertArrayEquals(new byte[8], AttachmentReview.readBounded(new ByteArrayInputStream(new byte[8]), 8, deadline));
+        var out = new ByteArrayOutputStream();
+        AttachmentReview.copyBounded(new ByteArrayInputStream(new byte[8]), out, 8, deadline);
+        assertArrayEquals(new byte[8], out.toByteArray());
         assertThrows(IOException.class,
-                () -> AttachmentReview.readBounded(new ByteArrayInputStream(new byte[9]), 8, deadline));
+                () -> AttachmentReview.copyBounded(new ByteArrayInputStream(new byte[9]), new ByteArrayOutputStream(), 8, deadline));
         assertThrows(IOException.class,
-                () -> AttachmentReview.readBounded(new ByteArrayInputStream(new byte[1]), 8, System.nanoTime()));
+                () -> AttachmentReview.copyBounded(new ByteArrayInputStream(new byte[1]), new ByteArrayOutputStream(), 8, System.nanoTime()));
     }
 
     @Test
     void providerErrorsDoNotEchoAttachmentData() throws Exception {
-        var app = new AttachmentReview((uri, limit) -> new byte[] {'a'}, (messages, cancelled) -> {
+        var app = withBytes((uri, limit) -> new byte[] {'a'}, (messages, cancelled) -> {
             throw new IOException("SECRET_PAYLOAD");
         });
         var result = app.submit("channel", "", List.of(file("a.txt", 1))).get(5, TimeUnit.SECONDS);
@@ -112,7 +116,7 @@ class AttachmentReviewTest {
     void stopDuringDownloadIsScopedAndDoesNotCallModel() throws Exception {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
-        var app = new AttachmentReview((uri, limit) -> {
+        var app = withBytes((uri, limit) -> {
             entered.countDown();
             try {
                 if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("timeout");
@@ -132,6 +136,14 @@ class AttachmentReviewTest {
         }
         assertTrue(future.get(5, TimeUnit.SECONDS).content().contains("остановлено"));
         assertFalse(app.stop("one"));
+    }
+
+    private interface FakeDownload {
+        byte[] read(java.net.URI uri, int limit) throws IOException;
+    }
+
+    private static AttachmentReview withBytes(FakeDownload download, AttachmentReview.Model model) {
+        return new AttachmentReview((uri, limit, path) -> Files.write(path, download.read(uri, limit)), model);
     }
 
     private static AttachmentReview.File file(String name, long size) {

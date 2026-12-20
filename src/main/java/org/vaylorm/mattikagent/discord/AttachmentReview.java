@@ -8,9 +8,11 @@ import org.vaylorm.mattikagent.llm.LLMClient;
 import org.vaylorm.mattikagent.llm.LLMResponse;
 
 import javax.net.ssl.HttpsURLConnection;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +32,7 @@ final class AttachmentReview {
     private static final int MAX_FILES = 3;
     private static final int IMAGE_LIMIT = 4 * 1024 * 1024;
     private static final int TEXT_LIMIT = 128 * 1024;
+    private static final int ZIP_LIMIT = 12 * 1024 * 1024;
     private static final int TEXT_CHARS = 5_000;
     private static final Set<String> TEXT_TYPES = Set.of("txt", "log", "md", "csv", "tsv", "json",
             "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "xml",
@@ -44,7 +47,7 @@ final class AttachmentReview {
     record File(String name, String url, long size) {}
     record Request(JsonArray messages, int loaded, String skipped) {}
     @FunctionalInterface interface Downloader {
-        byte[] get(URI uri, int limit) throws IOException;
+        void get(URI uri, int limit, Path destination) throws IOException;
     }
     @FunctionalInterface interface Model {
         LLMResponse chat(JsonArray messages, AtomicBoolean cancelled) throws IOException, InterruptedException;
@@ -137,24 +140,33 @@ final class AttachmentReview {
             if (cancelled.get()) break;
             String name = file.name.replaceAll("[^\\p{L}\\p{N}._ -]", "_");
             if (name.length() > 100) name = name.substring(0, 100);
-            String ext = file.name.substring(file.name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+            String ext = extension(file.name);
             String imageType = switch (ext) {
                 case "png" -> "png";
                 case "jpg", "jpeg" -> "jpeg";
                 case "webp" -> "webp";
                 default -> null;
             };
-            boolean textFile = file.name.contains(".") && TEXT_TYPES.contains(ext);
-            int limit = imageType == null ? TEXT_LIMIT : imageBudget;
-            if (imageType == null && !textFile) {
+            boolean archive = ext.equals("zip") || ext.equals("jar");
+            boolean textFile = isText(file.name);
+            int limit = archive ? ZIP_LIMIT : imageType == null ? TEXT_LIMIT : imageBudget;
+            if (imageType == null && !textFile && !archive) {
                 skipped.add(name + " (формат не поддерживается)");
             } else if (file.size < 0 || file.size > limit || limit == 0) {
                 skipped.add(name + " (превышен лимит размера)");
             } else {
-                try {
-                    byte[] data = downloader.get(discordUrl(file.url), limit);
-                    if (data.length == 0 || data.length > limit) throw new IOException("invalid length");
-                    if (imageType != null) {
+                try (TemporaryUpload upload = new TemporaryUpload()) {
+                    downloader.get(discordUrl(file.url), limit, upload.path);
+                    long size = Files.size(upload.path);
+                    if (size == 0 || size > limit) throw new IOException("invalid length");
+                    if (cancelled.get()) break;
+                    if (archive) {
+                        var preview = ArchivePreview.read(upload.path, caption, AttachmentReview::isText);
+                        parts.add(text("Архив: " + name + "\n" + preview.text()));
+                        skipped.add(name + " (прочитано текстовых записей: " + preview.read()
+                                + ", в оглавлении: " + preview.listed() + " из " + preview.total() + ")");
+                    } else if (imageType != null) {
+                        byte[] data = Files.readAllBytes(upload.path);
                         if (!matchesImage(imageType, data)) throw new IOException("invalid image");
                         parts.add(text("Изображение: " + name));
                         JsonObject part = new JsonObject();
@@ -166,7 +178,7 @@ final class AttachmentReview {
                         imageBudget -= data.length;
                         hasImage = true;
                     } else {
-                        String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
+                        String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(upload.path))).toString();
                         if (body.indexOf('\0') >= 0) throw new IOException("not plain text");
                         boolean truncated = body.length() > TEXT_CHARS;
                         int end = Math.min(body.length(), TEXT_CHARS);
@@ -189,6 +201,37 @@ final class AttachmentReview {
         if (files.size() > MAX_FILES) skipped.add("ещё " + (files.size() - MAX_FILES) + " (лимит вложений)");
         String notes = skipped.isEmpty() ? "" : "\n\n**Ограничения:** " + String.join("; ", skipped) + ".";
         return new Request(messages, loaded, notes);
+    }
+
+    private static boolean isText(String name) {
+        return TEXT_TYPES.contains(extension(name));
+    }
+
+    private static String extension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static final class TemporaryUpload implements AutoCloseable {
+        private final Path folder;
+        private final Path path;
+
+        TemporaryUpload() throws IOException {
+            // A private work directory per upload; never use the supplied name as a disk path.
+            folder = Files.createTempDirectory("mattik-upload-");
+            path = folder.resolve("payload");
+        }
+
+        @Override public void close() {
+            try {
+                Files.deleteIfExists(path);
+                Files.deleteIfExists(folder);
+            } catch (IOException e) {
+                // Delete in reverse order when the JVM exits.
+                folder.toFile().deleteOnExit();
+                path.toFile().deleteOnExit();
+            }
+        }
     }
 
     private static JsonObject text(String value) {
@@ -229,7 +272,7 @@ final class AttachmentReview {
         return true;
     }
 
-    private static byte[] download(URI uri, int limit) throws IOException {
+    private static void download(URI uri, int limit, Path destination) throws IOException {
         var connection = (HttpsURLConnection) uri.toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(5_000);
@@ -239,23 +282,24 @@ final class AttachmentReview {
             if (connection.getResponseCode() != 200 || connection.getContentLengthLong() > limit) {
                 throw new IOException("Download rejected");
             }
-            try (InputStream input = connection.getInputStream()) {
-                return readBounded(input, limit, deadline);
+            try (InputStream input = connection.getInputStream(); OutputStream output = Files.newOutputStream(destination)) {
+                copyBounded(input, output, limit, deadline);
             }
         } finally {
             connection.disconnect();
         }
     }
 
-    static byte[] readBounded(InputStream input, int limit, long deadline) throws IOException {
-        var output = new ByteArrayOutputStream();
+    static void copyBounded(InputStream input, OutputStream output, int limit, long deadline) throws IOException {
+        int written = 0;
         byte[] buffer = new byte[8192];
         while (true) {
             if (System.nanoTime() - deadline >= 0) throw new IOException("Download timed out");
-            int count = input.read(buffer, 0, Math.min(buffer.length, limit - output.size() + 1));
-            if (count < 0) return output.toByteArray();
-            if (count > limit - output.size()) throw new IOException("Download too large");
+            int count = input.read(buffer, 0, Math.min(buffer.length, limit - written + 1));
+            if (count < 0) return;
+            if (count > limit - written) throw new IOException("Download too large");
             output.write(buffer, 0, count);
+            written += count;
         }
     }
 
