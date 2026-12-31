@@ -14,3 +14,10 @@ permissions:
   mattikagent.admin:
     description: Полный доступ к командам ИИ-агента
     default: op
+  mattikagent.skillreview:
+    description: Подтверждение навыков после ручной проверки
+    default: op
+
+  mattikagent.webpanel:
+    description: Отдельный доступ к временной панели диагностики
+    default: false

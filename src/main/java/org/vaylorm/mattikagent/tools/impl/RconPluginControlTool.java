@@ -23,7 +23,7 @@ public class RconPluginControlTool implements AgentTool {
 
     @Override
     public String getDescription() {
-        return "Управляет плагинами сервера через RCON: reload (перезагрузка плагина), info (версия и авторы), list (список плагинов).";
+        return "RCON plugin list/info. Bukkit reload_config is not available over RCON; use documented plugin-specific execute_command for gameplay artifacts.";
     }
 
     @Override
@@ -34,7 +34,7 @@ public class RconPluginControlTool implements AgentTool {
         JsonObject properties = new JsonObject();
         JsonObject actionProp = new JsonObject();
         actionProp.addProperty("type", "string");
-        actionProp.addProperty("description", "Действие: 'reload', 'info', 'list'");
+        actionProp.addProperty("description", "list, info; reload/reload_config return explicit unsupported guidance");
         properties.add("action", actionProp);
 
         JsonObject nameProp = new JsonObject();
@@ -70,22 +70,8 @@ public class RconPluginControlTool implements AgentTool {
 
         try {
             switch (action) {
-                case "reload" -> {
-                    if (pluginName.isEmpty()) {
-                        result.addProperty("success", false);
-                        result.addProperty("error", "Не указано имя плагина.");
-                        return result;
-                    }
-                    String cmd = "plugman reload " + pluginName;
-                    String resp = rconClient.sendCommand(cmd);
-                    if (resp.toLowerCase().contains("unknown command")) {
-                        cmd = pluginName.toLowerCase() + " reload";
-                        resp = rconClient.sendCommand(cmd);
-                    }
-                    result.addProperty("success", true);
-                    result.addProperty("action", "reload");
-                    result.addProperty("plugin_name", pluginName);
-                    result.addProperty("output", resp);
+                case "reload", "reload_config" -> {
+                    return PluginReloadContract.rconUnavailable(pluginName);
                 }
                 case "list" -> {
                     String resp = rconClient.sendCommand("plugins");

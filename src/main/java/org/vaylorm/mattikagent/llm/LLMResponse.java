@@ -162,15 +162,7 @@ public class LLMResponse {
             if (usage.has("completion_tokens")) completionTokens = usage.get("completion_tokens").getAsLong();
             if (usage.has("total_tokens")) totalTokens = usage.get("total_tokens").getAsLong();
 
-            // Извлечение информации о Prompt Caching
-            if (usage.has("prompt_tokens_details") && usage.get("prompt_tokens_details").isJsonObject()) {
-                JsonObject details = usage.getAsJsonObject("prompt_tokens_details");
-                if (details.has("cached_tokens")) cachedTokens = details.get("cached_tokens").getAsLong();
-            } else if (usage.has("cached_tokens")) {
-                cachedTokens = usage.get("cached_tokens").getAsLong();
-            } else if (usage.has("cached_content_token_count")) {
-                cachedTokens = usage.get("cached_content_token_count").getAsLong();
-            }
+            cachedTokens = PromptCachePrefix.cacheUsage(usage, promptTokens).tokens();
         }
 
         return new LLMResponse(content, reasoning, calls, message, promptTokens, completionTokens, totalTokens, cachedTokens, textToolMode, finishReason);

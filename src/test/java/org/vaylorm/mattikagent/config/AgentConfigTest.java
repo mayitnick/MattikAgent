@@ -25,8 +25,8 @@ class AgentConfigTest {
 
         assertTrue(config.isTigerMode());
         assertEquals(20, config.getMaxHistoryMessages());
-        assertEquals(500, config.getMaxIterations());
-        assertEquals(60, config.getMaxTaskDurationMinutes());
+        assertEquals(0, config.getMaxIterations());
+        assertEquals(0, config.getMaxTaskDurationMinutes());
         assertEquals(250000, config.getMaxToolArgumentChars());
         assertFalse(config.isDebugLogPayloads());
 
@@ -107,5 +107,13 @@ class AgentConfigTest {
         AgentConfig economy = AgentConfig.fromMap(Map.of("agent", Map.of("mode", "economy"), "llm", Map.of("step_delay_ms", 1200)));
         assertFalse(economy.isTigerMode());
         assertEquals(1200, economy.getEffectiveStepDelayMs());
+    }
+    @Test
+    void publicWebToolsDefaultToExaButRespectExplicitDisable() {
+        AgentConfig defaults = AgentConfig.fromMap(Map.of());
+        assertTrue(defaults.isWebSearchEnabled());
+        assertEquals("exa", defaults.getWebSearchProvider());
+        AgentConfig disabled = AgentConfig.fromMap(Map.of("agent", Map.of("web_search", Map.of("enabled", false))));
+        assertFalse(disabled.isWebSearchEnabled());
     }
 }

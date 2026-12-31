@@ -67,4 +67,15 @@ class FileSecurityTest {
         assertEquals("первое", Files.readString(first));
         assertEquals("второе", Files.readString(second));
     }
+    @Test
+    void managedSkillStoreReadAllowedButGenericWritesDenied() throws Exception {
+        Path skill = Files.createDirectories(root.resolve("plugins/MattikAgent/skills/test")).resolve("SKILL.md");
+        Files.writeString(skill, "recipe");
+        SecurityManager p = policy();
+        assertEquals(skill.toFile(), p.validateAndResolvePath("plugins/MattikAgent/skills/test/SKILL.md"));
+        assertThrows(SecurityException.class, () -> p.validateAndResolveMutationPath("plugins/MattikAgent/skills/test/SKILL.md"));
+        assertThrows(SecurityException.class, () -> p.validateAndResolveMutationPath("plugins/MattikAgent/skills/.history/test/rev.md"));
+        assertThrows(SecurityException.class, () -> p.validateAndResolveMutationPath("plugins/MattikAgent/skills/../skills/test/SKILL.md"));
+        assertEquals(root.resolve("plugins/Other/config.yml").toFile(), p.validateAndResolveMutationPath("plugins/Other/config.yml"));
+    }
 }

@@ -10,13 +10,15 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.RandomAccessFile;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.Locale;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Deque;
@@ -25,6 +27,8 @@ import java.util.zip.GZIPInputStream;
 
 public class GetServerLogsTool implements AgentTool {
 
+    private static final long MAX_SCAN_CHARS = 8L * 1024 * 1024;
+    private static final int MAX_LINE_CHARS = 4096, MAX_RESULT_CHARS = 16 * 1024, MAX_CONTEXT = 8;
     private final File serverRoot;
     private final AgentConfig config;
 
@@ -44,7 +48,7 @@ public class GetServerLogsTool implements AgentTool {
     @Override
     public String getDescription() {
         return "Читает строки серверного журнала (logs/latest.log или архивные *.log.gz) для диагностики ошибок, варнингов и анализа действий игроков. " +
-                "Поддерживает чтение запакованных логов .gz, фильтрацию по ключевым словам (query) и просмотр списка доступных файлов журналов (list_files).";
+                "Поддерживает чтение запакованных логов .gz, фильтрацию по ключевым словам (query) и просмотр списка доступных файлов журналов (list_files). При поиске сохраняется ограниченный контекст вокруг совпадений; соседние строки не доказывают причину ошибки.";
     }
 
     @Override
@@ -68,11 +72,20 @@ public class GetServerLogsTool implements AgentTool {
         queryProp.addProperty("type", "string");
         queryProp.addProperty("description", "Необязательный поисковый запрос (фильтр) для поиска конкретных ошибок, ников игроков или команд в логах.");
         properties.add("query", queryProp);
+        JsonObject context = new JsonObject();
+        context.addProperty("type", "integer");
+        context.addProperty("description", "Adjacent lines before and after each query match (default 3, 0 to 8). Useful for multi-line diagnostics. Total output remains bounded by lines and size.");
+        properties.add("context_lines", context);
 
         JsonObject listProp = new JsonObject();
         listProp.addProperty("type", "boolean");
         listProp.addProperty("description", "Если true, возвращает список доступных файлов логов в папке logs/ с их размерами и датами.");
         properties.add("list_files", listProp);
+
+        JsonObject summary = new JsonObject();
+        summary.addProperty("type", "boolean");
+        summary.addProperty("description", "For broad console-spam requests: summarize repeated WARN/ERROR/exception lines in a bounded recent plaintext log tail. Returns counts, source, exception and representative samples; not a full log scan. Optional query filters the sampled lines.");
+        properties.add("summary", summary);
 
         schema.add("properties", properties);
         return schema;
@@ -133,123 +146,126 @@ public class GetServerLogsTool implements AgentTool {
         }
 
         File logFile = new File(logsDir, logFileName);
-        if (!logFile.exists() || !logFile.isFile()) {
+        // Do not let a linked log escape the server's own logs directory.
+        if (Files.isSymbolicLink(logsDir.toPath()) || Files.isSymbolicLink(logFile.toPath())
+                || !Files.isRegularFile(logFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             result.addProperty("success", false);
             result.addProperty("error", "Файл логов logs/" + logFileName + " не найден.");
             return result;
         }
 
-        String query = args.has("query") && !args.get("query").isJsonNull() ? args.get("query").getAsString().trim().toLowerCase() : "";
+        if (!logFile.toPath().toRealPath().startsWith(logsDir.toPath().toRealPath())
+                || !logsDir.toPath().toRealPath().startsWith(serverRoot.toPath().toRealPath())) {
+            result.addProperty("success", false);
+            result.addProperty("error", "Log path leaves server logs directory.");
+            return result;
+        }
+        String query = args.has("query") && !args.get("query").isJsonNull() ? args.get("query").getAsString().trim().toLowerCase(Locale.ROOT) : "";
 
-        List<String> collectedLines;
-
-        if (logFileName.endsWith(".gz")) {
-            // Чтение архивированного лога GZ
-            collectedLines = readGzipLog(logFile, requestedLines, query);
-        } else if (!query.isBlank()) {
-            // Чтение обычного лога с поиском по запросу
-            collectedLines = searchInLog(logFile, requestedLines, query);
-        } else {
-            // Чтение хвоста обычного лога
-            collectedLines = readTailLines(logFile, requestedLines);
+        if (args.has("summary") && args.get("summary").getAsBoolean()) {
+            int summaryLines = args.has("lines") && !args.get("lines").isJsonNull()
+                    ? Math.max(1, Math.min(2000, args.get("lines").getAsInt())) : 1000;
+            return LogTailSummary.summarize(logFile, logFileName, summaryLines, query);
         }
 
+        int context = query.isBlank() ? 0 : args.has("context_lines") && !args.get("context_lines").isJsonNull()
+                ? Math.max(0, Math.min(MAX_CONTEXT, args.get("context_lines").getAsInt())) : 3;
+        LogSelection selected = select(logFile, logFileName.endsWith(".gz"), Math.min(2000, requestedLines), query, context);
         JsonArray array = new JsonArray();
-        for (String line : collectedLines) {
-            array.add(line);
-        }
-
+        for (IndexedLine line : selected.lines) array.add(line.text);
         result.addProperty("success", true);
         result.addProperty("log_file", logFileName);
-        result.addProperty("lines_count", collectedLines.size());
+        result.addProperty("lines_count", selected.lines.size());
+        result.addProperty("scan_limited", selected.scanLimited);
+        result.addProperty("truncated", selected.truncated);
         if (!query.isBlank()) {
             result.addProperty("filtered_by", query);
+            result.addProperty("context_lines", context);
+            result.addProperty("matched_lines_in_scan", selected.matches);
+            result.addProperty("context_note", "Adjacent lines are diagnostic context; not every returned line matches the query or belongs to the same event.");
         }
+        if (selected.scanLimited) result.addProperty("scan_note", "Bounded scan; omitted portions were not searched. For large gzip archives only the scanned prefix is represented.");
+        if (selected.truncated) result.addProperty("truncated_note", "Older selected lines or oversized lines omitted to retain the newest bounded diagnostic context.");
         result.add("logs", array);
         return result;
     }
 
-    private List<String> readGzipLog(File file, int maxLines, String query) throws Exception {
-        Deque<String> buffer = new ArrayDeque<>(maxLines);
-        try (InputStream fis = new FileInputStream(file);
-             GZIPInputStream gzis = new GZIPInputStream(fis);
-             BufferedReader reader = new BufferedReader(new InputStreamReader(gzis, StandardCharsets.UTF_8))) {
+    private record IndexedLine(long index, String text) {}
+    private record LogSelection(List<IndexedLine> lines, boolean scanLimited, boolean truncated, long matches) {}
+    private record PhysicalLine(String text, int consumed, boolean clipped) {}
 
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (query.isBlank() || line.toLowerCase().contains(query)) {
-                    if (buffer.size() >= maxLines) {
-                        buffer.removeFirst();
-                    }
-                    buffer.addLast(line);
+    /** Read no more than the remaining scan budget, without storing giant physical lines. */
+    private static PhysicalLine physicalLine(Reader r, int remaining) throws java.io.IOException {
+        StringBuilder text = new StringBuilder();
+        int consumed = 0;
+        boolean clipped = false;
+        while (consumed < remaining) {
+            int c = r.read();
+            if (c < 0) break;
+            consumed++;
+            if (c == '\n') break;
+            if (c == '\r') continue;
+            if (text.length() < MAX_LINE_CHARS) text.append((char)c);
+            else clipped = true;
+        }
+        if (consumed == 0) return null;
+        if (consumed >= remaining) clipped = true;
+        return new PhysicalLine(text.toString(), consumed, clipped);
+    }
+
+    private static LogSelection select(File file, boolean gzip, int maxLines, String query, int context) throws Exception {
+        Deque<IndexedLine> previous = new ArrayDeque<>(), selected = new ArrayDeque<>();
+        long scanned = 0, index = 0, matches = 0, lastSelected = -1;
+        int after = 0, chars = 0;
+        boolean scanLimited = false, truncated = false;
+        try (FileInputStream raw = new FileInputStream(file)) {
+            if (!gzip && raw.getChannel().size() > MAX_SCAN_CHARS) {
+                raw.getChannel().position(raw.getChannel().size() - MAX_SCAN_CHARS);
+                scanLimited = true;
+            }
+            try (InputStream input = gzip ? new GZIPInputStream(raw) : raw;
+                 BufferedReader r = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                if (scanLimited && !gzip) {
+                    // Starting inside a physical line must not fabricate a match.
+                    PhysicalLine discarded = physicalLine(r, (int)MAX_SCAN_CHARS);
+                    if (discarded != null) scanned += discarded.consumed;
                 }
-            }
-        }
-        return new ArrayList<>(buffer);
-    }
-
-    private List<String> searchInLog(File file, int maxLines, String query) throws Exception {
-        Deque<String> buffer = new ArrayDeque<>(maxLines);
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.toLowerCase().contains(query)) {
-                    if (buffer.size() >= maxLines) {
-                        buffer.removeFirst();
+                PhysicalLine line;
+                while (scanned < MAX_SCAN_CHARS
+                        && (line = physicalLine(r, (int)(MAX_SCAN_CHARS - scanned))) != null) {
+                    scanned += line.consumed;
+                    if (line.clipped) truncated = true;
+                    // Search raw, redact before retention. Matching/context lines use the same path.
+                    boolean match = query.isBlank() || line.text.toLowerCase(Locale.ROOT).contains(query);
+                    String text = ExecuteCommandTool.redactOutput(line.text);
+                    if (line.clipped) text += " [line truncated]";
+                    IndexedLine current = new IndexedLine(index++, text);
+                    if (match) {
+                        matches++;
+                        for (IndexedLine prev : previous) if (prev.index > lastSelected) {
+                            selected.addLast(prev); chars += prev.text.length() + 1; lastSelected = prev.index;
+                        }
+                        after = context + 1;
                     }
-                    buffer.addLast(line);
-                }
-            }
-        }
-        return new ArrayList<>(buffer);
-    }
-
-    private List<String> readTailLines(File file, int maxLines) throws Exception {
-        List<String> lines = new ArrayList<>();
-        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-            long fileLength = raf.length();
-            if (fileLength == 0) return lines;
-
-            long pos = fileLength - 1;
-            java.io.ByteArrayOutputStream lineBuffer = new java.io.ByteArrayOutputStream();
-
-            while (pos >= 0 && lines.size() < maxLines) {
-                raf.seek(pos);
-                int b = raf.read();
-                if (b == '\n') {
-                    if (lineBuffer.size() > 0) {
-                        byte[] bytes = lineBuffer.toByteArray();
-                        reverseByteArray(bytes);
-                        lines.add(new String(bytes, StandardCharsets.UTF_8));
-                        lineBuffer.reset();
+                    if (after > 0) {
+                        if (current.index > lastSelected) {
+                            selected.addLast(current); chars += current.text.length() + 1; lastSelected = current.index;
+                        }
+                        after--;
                     }
-                } else if (b != '\r') {
-                    lineBuffer.write(b);
+                    while (selected.size() > maxLines || chars > MAX_RESULT_CHARS) {
+                        IndexedLine removed = selected.removeFirst();
+                        chars -= removed.text.length() + 1; truncated = true;
+                    }
+                    if (context > 0) {
+                        previous.addLast(current);
+                        if (previous.size() > context) previous.removeFirst();
+                    }
                 }
-                pos--;
-            }
-
-            if (lineBuffer.size() > 0 && lines.size() < maxLines) {
-                byte[] bytes = lineBuffer.toByteArray();
-                reverseByteArray(bytes);
-                lines.add(new String(bytes, StandardCharsets.UTF_8));
+                if (scanned >= MAX_SCAN_CHARS) scanLimited = true;
             }
         }
-
-        // Переворачиваем, чтобы строки шли в хронологическом порядке
-        Collections.reverse(lines);
-        return lines;
+        return new LogSelection(new ArrayList<>(selected), scanLimited, truncated, matches);
     }
 
-    private static void reverseByteArray(byte[] array) {
-        int i = 0;
-        int j = array.length - 1;
-        while (i < j) {
-            byte tmp = array[i];
-            array[i] = array[j];
-            array[j] = tmp;
-            i++;
-            j--;
-        }
-    }
 }

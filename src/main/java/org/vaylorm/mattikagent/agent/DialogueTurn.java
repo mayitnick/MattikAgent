@@ -1,6 +1,8 @@
 package org.vaylorm.mattikagent.agent;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonArray;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -17,10 +19,13 @@ import java.util.Objects;
  * unknown provider property. Existing sessions without metadata retain unknown dates.
  */
 public record DialogueTurn(Instant acceptedAt, String actorKey, String sourceMessageId) {
+    private static final Gson JSON = new Gson();
     private static final String METADATA = "_mattik_turn_v1";
     private static final int MAX_HISTORY_CHARS = 32_000;
     private static final int MAX_HISTORY_MESSAGES = 48;
     private static final int MAX_STORED_PART = 8_000;
+    static final int ADAPTIVE_MAX_CHARS = 8_000_000;
+    static final int ADAPTIVE_MAX_MESSAGES = 2048;
     private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss XXX");
 
     public DialogueTurn {
@@ -120,6 +125,116 @@ public record DialogueTurn(Instant acceptedAt, String actorKey, String sourceMes
         return new ArrayList<>(reversed.reversed());
     }
 
+    /** A lightweight wire view only. Keep the latest complete exchange even
+     * for a short response such as "1" or "continue"; durable history and
+     * ProjectContextLedger remain the source of older goals and corrections. */
+    static List<JsonObject> economyProviderHistory(List<JsonObject> source, ZoneId zone,
+                                                    int configuredMaxMessages) {
+        final int max = Math.min(8, Math.max(2, configuredMaxMessages));
+        final int budget = 12_000;
+        List<JsonObject> result = new ArrayList<>();
+        int used = 0;
+        for (int i = source.size() - 1; i > 0 && result.size() + 2 <= max;) {
+            JsonObject assistant = source.get(i--);
+            if (!"assistant".equals(string(assistant, "role"))) continue;
+            JsonObject user = source.get(i);
+            if (!"user".equals(string(user, "role"))) continue;
+            i--;
+            boolean latest = result.isEmpty();
+            JsonObject u = clippedProviderView(user, zone, latest ? 4_000 : 1_600);
+            JsonObject a = clippedProviderView(assistant, zone, latest ? 6_000 : 2_000);
+            int pairChars = JSON.toJson(u).length() + JSON.toJson(a).length() + 2;
+            if (used + pairChars > budget) {
+                if (!latest) break;
+                // Escaped JSON (e.g. code, quotes) can exceed its raw text size.
+                // Keep both sides, not an orphan answer or the empty history.
+                for (int cap = 2500; cap >= 500 && used + pairChars > budget; cap /= 2) {
+                    u = clippedProviderView(user, zone, cap);
+                    a = clippedProviderView(assistant, zone, cap);
+                    pairChars = JSON.toJson(u).length() + JSON.toJson(a).length() + 2;
+                }
+                if (used + pairChars > budget) break;
+            }
+            used += pairChars;
+            result.add(a);
+            result.add(u);
+        }
+        return new ArrayList<>(result.reversed());
+    }
+
+    private static JsonObject clippedProviderView(JsonObject source, ZoneId zone, int limit) {
+        JsonObject copy = source.deepCopy();
+        String content = string(copy, "content");
+        if (content.length() > limit) {
+            // Options and the opening task are often at the beginning, chosen
+            // values/final outcomes at the end. Clearly label an omitted middle.
+            String marker = "\n[... historical excerpt: middle omitted ...]\n";
+            int first = Math.max(1, (limit - marker.length()) * 2 / 3);
+            int tail = Math.max(1, limit - marker.length() - first);
+            if (Character.isHighSurrogate(content.charAt(first - 1))) first--;
+            int last = content.length() - tail;
+            if (Character.isLowSurrogate(content.charAt(last))) last++;
+            copy.addProperty("content", content.substring(0, first) + marker + content.substring(last));
+        }
+        return providerView(copy, zone);
+    }
+
+    /** Full recent user/assistant pairs when a Tiger token window was verified.
+     * Budgets are approximate provider tokens and an independent hard storage safety cap.
+     * No partial messages, clipped content or orphan answers are introduced. */
+    static List<JsonObject> adaptiveProviderHistory(List<JsonObject> source, ZoneId zone,
+                                                    long availableTokens, long availableChars) {
+        List<JsonObject> reversed = new ArrayList<>();
+        long tokens = 0, chars = 0;
+        for (int i = source.size() - 1; i > 0 && reversed.size() + 2 <= ADAPTIVE_MAX_MESSAGES; ) {
+            JsonObject assistant = source.get(i--);
+            if (!"assistant".equals(string(assistant, "role"))) continue;
+            JsonObject user = source.get(i);
+            if (!"user".equals(string(user, "role"))) continue;
+            i--;
+            JsonObject u = providerView(user, zone);
+            JsonObject a = providerView(assistant, zone);
+            JsonArray pair = new JsonArray();
+            pair.add(u);
+            pair.add(a);
+            long pairTokens = Math.max(1, ReActContextBudget.estimateTokens(pair, null) - 256);
+            long pairChars = (long) u.toString().length() + a.toString().length() + 2;
+            if (tokens + pairTokens > availableTokens ||
+                    chars + pairChars > Math.min(availableChars, ADAPTIVE_MAX_CHARS)) break;
+            tokens += pairTokens;
+            chars += pairChars;
+            reversed.add(a);
+            reversed.add(u);
+        }
+        return new ArrayList<>(reversed.reversed());
+    }
+
+    /** Retain the same complete-pair count in the persisted session, including private turn metadata. */
+    static void trimAdaptiveHistory(List<JsonObject> history, ZoneId zone, long tokenBudget) {
+        int keep = adaptiveProviderHistory(history, zone, tokenBudget, ADAPTIVE_MAX_CHARS).size();
+        long chars = storedChars(history);
+        while (history.size() >= 2 && (history.size() > keep || chars > ADAPTIVE_MAX_CHARS)) {
+            chars -= storedChars(history.subList(0, 2));
+            history.subList(0, 2).clear();
+        }
+    }
+
+    static long storedChars(List<JsonObject> history) {
+        long chars = 0;
+        for (JsonObject message : history) chars += (long) message.toString().length() + 1;
+        return chars;
+    }
+
+    static Instant lastActivity(List<JsonObject> history) {
+        for (int i = history.size() - 1; i >= 0; i--) {
+            JsonObject item = history.get(i);
+            if (!"user".equals(string(item, "role"))) continue;
+            var metadata = item.get(METADATA);
+            return metadata != null && metadata.isJsonObject()
+                    ? Objects.requireNonNullElse(instant(metadata.getAsJsonObject(), "accepted_at"), Instant.MIN) : Instant.MIN;
+        }
+        return Instant.MIN;
+    }
     private static String relative(Instant previous, Instant now, ZoneId zone, String missing) {
         if (previous == null || previous.isAfter(now)) return previous == null ? missing : "время неизвестно (часы изменились)";
         ZonedDateTime local = previous.atZone(zone);

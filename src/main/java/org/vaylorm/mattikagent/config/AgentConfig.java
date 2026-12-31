@@ -16,6 +16,8 @@ public class AgentConfig {
 
     private final boolean discordEnabled;
     private final boolean useDiscordSrv;
+    private final boolean linkedAdminEnabled;
+    private final boolean privateAgentChatEnabled;
     private final boolean allowAllChannelMembers;
     private final boolean allowPublicChannel;
     private final String discordToken;
@@ -30,6 +32,10 @@ public class AgentConfig {
     private volatile String llmModel;
     private final double llmTemperature;
     private final int llmMaxTokens;
+    private final boolean autoModelLimits;
+    private final boolean webSearchEnabled;
+    private final String webSearchProvider;
+    private final boolean jarInspectionEnabled;
     private final int llmTimeoutSeconds;
     private final int llmStepDelayMs;
     private final String llmSystemPrompt;
@@ -43,6 +49,9 @@ public class AgentConfig {
     private final int maxHistoryMessages;
     private final ZoneId dialogueZone;
     private final boolean developerFeedbackEnabled;
+    private final boolean documentationEnabled;
+    private final boolean documentationNetworkAllowed;
+    private final List<String> documentationSources;
     private final int compactThreshold;
     private final boolean autoCompactEnabled;
 
@@ -50,6 +59,15 @@ public class AgentConfig {
     private final int maxTaskDurationMinutes;
     private final int maxToolArgumentChars;
     private final boolean debugLogPayloads;
+    private final int reactMaxParallelTasks;
+    private final int reactMaxToolCalls;
+    private final int reactMaxModelCalls;
+    private final long reactMaxTaskTokens;
+    private final boolean reactRetryTransientErrors;
+    private final boolean serverMapEnabled;
+    private final boolean serverMapOwnerEnabled;
+    private final int serverMapMaxEntries;
+    private final int serverMapMaxChars;
 
     // Режим: "tiger" или "economy"
     private volatile boolean tigerMode;
@@ -65,6 +83,9 @@ public class AgentConfig {
     private final long quotaDefaultLimit;
     private final Map<String, Long> quotaCustomUsers;
     private final Map<String, Long> quotaCustomRoles;
+
+    private static int nonnegativeBudget(int value, int fallback) { return value < 0 ? fallback : value; }
+    private static long nonnegativeBudget(long value, long fallback) { return value < 0 ? fallback : value; }
 
     public static AgentConfig fromFile(File file) {
         if (file == null || !file.exists()) {
@@ -88,6 +109,8 @@ public class AgentConfig {
         Map<String, Object> discord = getSection(data, "discord");
         this.discordEnabled = getBool(discord, "enabled", true);
         this.useDiscordSrv = getBool(discord, "use_discordsrv", true);
+        this.linkedAdminEnabled = getBool(getSection(discord, "linked_admin"), "enabled", false);
+        this.privateAgentChatEnabled = getBool(getSection(data, "agent"), "private_chat_enabled", false);
         this.allowAllChannelMembers = getBool(discord, "allow_all_channel_members", true);
         this.allowPublicChannel = getBool(discord, "allow_public_channel", false);
         this.discordToken = getString(discord, "token", "");
@@ -103,7 +126,8 @@ public class AgentConfig {
         this.llmApiKey = getString(llm, "api_key", "sk-antigravity");
         this.llmModel = getString(llm, "model", "gemini-3.8-flash");
         this.llmTemperature = getDouble(llm, "temperature", 0.45);
-        this.llmMaxTokens = getInt(llm, "max_tokens", 32768);
+        this.llmMaxTokens = Math.max(1, getInt(llm, "max_tokens", 32768));
+        this.autoModelLimits = getBool(llm, "auto_model_limits", true);
         this.llmTimeoutSeconds = getInt(llm, "timeout_seconds", 300);
         this.llmStepDelayMs = getInt(llm, "step_delay_ms", 1200);
         this.llmSystemPrompt = getString(llm, "system_prompt", "You are the server assistant for Mattik.");
@@ -114,14 +138,34 @@ public class AgentConfig {
         this.backupBeforeEdit = getBool(sec, "backup_before_edit", true);
         this.backupFolder = getString(sec, "backup_folder", "backups/agent/");
         this.maxLogLines = getInt(sec, "max_log_lines", 100);
-        this.maxIterations = getInt(sec, "max_iterations", 500);
-        this.maxTaskDurationMinutes = Math.max(1, getInt(sec, "max_task_minutes", 60));
+        this.maxIterations = nonnegativeBudget(getInt(sec, "max_iterations", 0), 500);
+        this.maxTaskDurationMinutes = nonnegativeBudget(getInt(sec, "max_task_minutes", 0), 60);
         this.maxToolArgumentChars = Math.max(1000, getInt(sec, "max_tool_argument_chars", 250000));
         this.debugLogPayloads = getBool(sec, "debug_log_payloads", false);
 
         Map<String, Object> agent = getSection(data, "agent");
+        Map<String,Object> serverMap=getSection(agent,"server_map");
+        this.serverMapEnabled=getBool(serverMap,"enabled",true);
+        this.serverMapOwnerEnabled=getBool(serverMap,"include_owner_paths",true);
+        this.serverMapMaxEntries=Math.clamp(getInt(serverMap,"max_entries",8),1,12);
+        this.serverMapMaxChars=Math.clamp(getInt(serverMap,"max_chars",550),100,700);
         this.maxHistoryMessages = getInt(agent, "max_history_messages", 20);
+        Map<String,Object> webSearch = getSection(agent, "web_search");
+        this.webSearchEnabled = getBool(webSearch, "enabled", true);
+        this.webSearchProvider = getString(webSearch, "provider", "exa").trim().toLowerCase(Locale.ROOT);
+        this.jarInspectionEnabled = getBool(getSection(agent, "jar_inspection"), "enabled", true);
+        Map<String, Object> react = getSection(agent, "react");
+        this.reactMaxParallelTasks = Math.max(1, Math.min(16, getInt(react, "max_parallel_tasks", 4)));
+        this.reactMaxToolCalls = nonnegativeBudget(getInt(react, "max_tool_calls", 0), 256);
+        this.reactMaxModelCalls = nonnegativeBudget(getInt(react, "max_model_calls", 0), 128);
+        this.reactMaxTaskTokens = nonnegativeBudget(getLong(react, "max_task_tokens", 0L), 5_000_000L);
+        this.reactRetryTransientErrors = getBool(react, "retry_transient_errors", true);
         this.developerFeedbackEnabled = getBool(getSection(agent, "developer_feedback"), "enabled", false);
+        Map<String, Object> documentation = getSection(agent, "documentation");
+        this.documentationEnabled = getBool(documentation, "enabled", true);
+        this.documentationNetworkAllowed = getBool(documentation, "allow_network", true);
+        this.documentationSources = List.copyOf(getStringList(documentation, "sources").isEmpty() && !documentation.containsKey("sources")
+                ? List.of("*") : getStringList(documentation, "sources"));
         String zone = getString(agent, "dialogue_timezone", "UTC").trim();
         if (!ZoneId.getAvailableZoneIds().contains(zone) && !zone.equals("UTC")) {
             java.util.logging.Logger.getLogger(AgentConfig.class.getName())
@@ -162,6 +206,8 @@ public class AgentConfig {
 
     public boolean isDiscordEnabled() { return discordEnabled; }
     public boolean isUseDiscordSrv() { return useDiscordSrv; }
+    public boolean isLinkedAdminEnabled() { return linkedAdminEnabled; }
+    public boolean isPrivateAgentChatEnabled() { return privateAgentChatEnabled; }
     public boolean isAllowAllChannelMembers() { return allowAllChannelMembers; }
     public boolean isAllowPublicChannel() { return allowPublicChannel; }
     public String getDiscordToken() { return discordToken; }
@@ -179,6 +225,10 @@ public class AgentConfig {
     public void setLlmModel(String model) { this.llmModel = model; }
     public double getLlmTemperature() { return llmTemperature; }
     public int getLlmMaxTokens() { return llmMaxTokens; }
+    public boolean isAutoModelLimitsEnabled() { return autoModelLimits; }
+    public boolean isWebSearchEnabled() { return webSearchEnabled; }
+    public String getWebSearchProvider() { return webSearchProvider; }
+    public boolean isJarInspectionEnabled() { return jarInspectionEnabled; }
     public int getLlmTimeoutSeconds() { return llmTimeoutSeconds; }
     public int getLlmStepDelayMs() { return llmStepDelayMs; }
     public int getEffectiveStepDelayMs() { return tigerMode ? 0 : llmStepDelayMs; }
@@ -193,9 +243,21 @@ public class AgentConfig {
     public int getMaxTaskDurationMinutes() { return maxTaskDurationMinutes; }
     public int getMaxToolArgumentChars() { return maxToolArgumentChars; }
     public boolean isDebugLogPayloads() { return debugLogPayloads; }
+    public int getReactMaxParallelTasks() { return reactMaxParallelTasks; }
+    public int getReactMaxToolCalls() { return reactMaxToolCalls; }
+    public int getReactMaxModelCalls() { return reactMaxModelCalls; }
+    public long getReactMaxTaskTokens() { return reactMaxTaskTokens; }
+    public boolean isReactRetryTransientErrors() { return reactRetryTransientErrors; }
+    public boolean isServerMapEnabled(){return serverMapEnabled;}
+    public boolean isServerMapOwnerEnabled(){return serverMapOwnerEnabled;}
+    public int getServerMapMaxEntries(){return serverMapMaxEntries;}
+    public int getServerMapMaxChars(){return serverMapMaxChars;}
     public int getMaxHistoryMessages() { return maxHistoryMessages; }
     public ZoneId getDialogueZone() { return dialogueZone; }
     public boolean isDeveloperFeedbackEnabled() { return developerFeedbackEnabled; }
+    public boolean isDocumentationEnabled() { return documentationEnabled; }
+    public boolean isDocumentationNetworkAllowed() { return documentationNetworkAllowed; }
+    public List<String> getDocumentationSources() { return documentationSources; }
     public int getCompactThreshold() { return compactThreshold; }
     public boolean isAutoCompactEnabled() { return autoCompactEnabled; }
 

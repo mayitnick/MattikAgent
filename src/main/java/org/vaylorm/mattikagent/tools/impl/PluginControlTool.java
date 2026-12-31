@@ -42,7 +42,7 @@ public class PluginControlTool implements AgentTool {
 
     @Override
     public String getDescription() {
-        return "Управляет плагинами сервера: reload (перезагрузка конфигурации плагина), info (версия и авторы), list (список всех установленных плагинов).";
+        return "List/info about installed plugins, or explicit reload_config (Bukkit config.yml only). NEVER use to load EI items, Skript or Denizen scripts. Use execute_command: ei reload, sk reload <script-name>, denizen reload scripts.";
     }
 
     @Override
@@ -53,7 +53,7 @@ public class PluginControlTool implements AgentTool {
         JsonObject properties = new JsonObject();
         JsonObject actionProp = new JsonObject();
         actionProp.addProperty("type", "string");
-        actionProp.addProperty("description", "Действие: 'reload', 'info', 'list'");
+        actionProp.addProperty("description", "list, info, reload_config (config.yml only); legacy reload is ambiguous and blocked for gameplay plugins");
         properties.add("action", actionProp);
 
         JsonObject nameProp = new JsonObject();
@@ -71,6 +71,11 @@ public class PluginControlTool implements AgentTool {
 
     @Override
     public JsonObject execute(JsonObject args) throws Exception {
+        if(args!=null&&args.has("action")&&args.get("action").isJsonPrimitive()
+                &&"reload".equalsIgnoreCase(args.get("action").getAsString().trim())){
+            JsonObject guidance=PluginReloadContract.ambiguousArtifactReload(extractPluginName(args));
+            if(guidance!=null)return guidance;
+        }
         boolean bukkitAvailable = false;
         try {
             bukkitAvailable = Bukkit.getServer() != null && mainPlugin != null && mainPlugin.isEnabled();
@@ -98,24 +103,8 @@ public class PluginControlTool implements AgentTool {
 
         try {
             switch (action) {
-                case "reload" -> {
-                    if (pluginName.isEmpty()) {
-                        result.addProperty("success", false);
-                        result.addProperty("error", "Не указано имя плагина для перезагрузки.");
-                        return result;
-                    }
-                    // Пробуем стандартные команды перезагрузки
-                    String cmd = "plugman reload " + pluginName;
-                    String resp = rconClient.sendCommand(cmd);
-                    if (resp.toLowerCase().contains("unknown command")) {
-                        cmd = pluginName.toLowerCase() + " reload";
-                        resp = rconClient.sendCommand(cmd);
-                    }
-                    result.addProperty("success", true);
-                    result.addProperty("action", "reload");
-                    result.addProperty("plugin_name", pluginName);
-                    result.addProperty("output", resp);
-                    result.addProperty("message", "Результат перезагрузки через RCON:\n" + resp);
+                case "reload", "reload_config" -> {
+                    return PluginReloadContract.rconUnavailable(pluginName);
                 }
                 case "list" -> {
                     String resp = rconClient.sendCommand("plugins");
@@ -156,7 +145,11 @@ public class PluginControlTool implements AgentTool {
         PluginManager pm = Bukkit.getPluginManager();
 
         switch (action) {
-            case "reload" -> {
+            case "reload", "reload_config" -> {
+                if(action.equals("reload")){
+                    JsonObject guidance=PluginReloadContract.ambiguousArtifactReload(pluginName);
+                    if(guidance!=null)return guidance;
+                }
                 if (pluginName.isEmpty()) {
                     result.addProperty("success", false);
                     result.addProperty("error", "Не указано имя плагина для перезагрузки.");
@@ -164,9 +157,7 @@ public class PluginControlTool implements AgentTool {
                 }
                 if (pluginName.equalsIgnoreCase("MattikAgent")) {
                     mainPlugin.reloadAgentConfig();
-                    result.addProperty("success", true);
-                    result.addProperty("message", "Конфигурация MattikAgent успешно перезагружена на лету.");
-                    return result;
+                    return PluginReloadContract.configOnly("MattikAgent");
                 }
                 Plugin target = pm.getPlugin(pluginName);
                 if (target == null) {

@@ -9,6 +9,10 @@ import org.vaylorm.mattikagent.tools.ServerCommandDispatcher;
 import org.vaylorm.mattikagent.tools.ToolArgsHelper;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.LinkOption;
 
 /**
  * Инструмент безопасного отката файла конфигурации или скрипта к последней резервной копии .bak.
@@ -55,6 +59,10 @@ public class RollbackFileTool implements AgentTool {
         reloadProp.addProperty("description", "Опционально: консольная команда сервера для перезагрузки после отката (например, 'ei reload' или 'sk reload')");
         properties.add("reload_command", reloadProp);
 
+        JsonObject versionProp = new JsonObject();
+        versionProp.addProperty("type", "string");
+        versionProp.addProperty("description", "Optional version from read_config (or missing for absent target).");
+        properties.add("expected_version", versionProp);
         schema.add("properties", properties);
 
         JsonArray required = new JsonArray();
@@ -66,44 +74,47 @@ public class RollbackFileTool implements AgentTool {
 
     @Override
     public JsonObject execute(JsonObject args) throws Exception {
-        JsonObject result = new JsonObject();
-
+        if (args == null) return SafeTextFile.error("INVALID_ARGUMENT", "Expected arguments.");
         String path = ToolArgsHelper.getPath(args);
-        if (path == null) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Параметр 'path' обязателен (поддерживаются path, file_path, file).");
-            return result;
-        }
+        if (path == null || path.isBlank()) return SafeTextFile.error("INVALID_ARGUMENT", "path is required.");
+        File file = securityManager.validateAndResolveMutationPath(path);
+        Path canonical = SafeTextFile.canonical(file);
+        synchronized (SafeTextFile.lock(canonical)) {
+            try {
+                // A rollback is deliberately byte-oriented: it must be able to restore a
+                // valid backup even if the current file is broken or non-UTF-8.
+                byte[] current = Files.exists(canonical, LinkOption.NOFOLLOW_LINKS) ? raw(canonical) : null;
+                SafeTextFile.Snapshot snapshot = current == null ? null :
+                        new SafeTextFile.Snapshot(canonical, current, "", false, SafeTextFile.Ending.NONE);
+                SafeTextFile.checkExpected(args, snapshot);
+                File restoredFrom = backupManager.findLatestBackup(file);
+                if (restoredFrom == null) return SafeTextFile.error("BACKUP_NOT_FOUND", "No unambiguous backup found.");
+                byte[] original = raw(restoredFrom.toPath());
+                SafeTextFile.replace(canonical, snapshot, original);
 
-        File file = securityManager.validateAndResolvePath(path);
-
-        File restoredFrom = backupManager.restoreLatestBackup(file);
-        if (restoredFrom == null) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Резервная копия .bak для файла '" + path + "' не найдена.");
-            return result;
-        }
-
-        result.addProperty("success", true);
-        result.addProperty("path", path);
-        result.addProperty("restored_from", restoredFrom.getName());
-
-        if (args.has("reload_command") && !args.get("reload_command").isJsonNull() && commandDispatcher != null) {
-            String reloadCmd = args.get("reload_command").getAsString().trim();
-            if (reloadCmd.startsWith("/")) reloadCmd = reloadCmd.substring(1);
-            if (!reloadCmd.isEmpty()) {
-                try {
-                    String reloadOutput = commandDispatcher.dispatch(reloadCmd);
-                    result.addProperty("reload_output", reloadOutput.isEmpty() ? "(выполнено)" : reloadOutput);
-                } catch (Exception e) {
-                    result.addProperty("reload_error", e.getMessage());
-                }
+                JsonObject result = new JsonObject();
+                result.addProperty("success", true);
+                result.addProperty("write_committed", true);
+                result.addProperty("path", path);
+                result.addProperty("version", SafeTextFile.digest(original));
+                result.addProperty("restored_from", restoredFrom.getName());
+                ReloadResult.record(args, result, commandDispatcher);
+                result.addProperty("message", "Backup restored atomically. Reload outcome is reported separately.");
+                return result;
+            } catch (SafeTextFile.FileFailure e) {
+                return SafeTextFile.error(e);
             }
         }
+    }
 
-        result.addProperty("message", "Файл '" + path + "' успешно откачен из бэкапа: " + restoredFrom.getName() +
-                (result.has("reload_output") ? " [Reload: " + result.get("reload_output").getAsString() + "]" : ""));
-
-        return result;
+    private static byte[] raw(Path path) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+            throw new SafeTextFile.FileFailure("NOT_REGULAR_FILE", "Expected a regular file.");
+        try (var stream = Files.newInputStream(path)) {
+            byte[] bytes = stream.readNBytes(16 * 1024 * 1024 + 1);
+            if (bytes.length > 16 * 1024 * 1024)
+                throw new SafeTextFile.FileFailure("FILE_TOO_LARGE", "Backup or target exceeds 16 MiB.");
+            return bytes;
+        }
     }
 }

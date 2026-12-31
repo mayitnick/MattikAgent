@@ -12,6 +12,10 @@
 discord:
   enabled: true
   use_discordsrv: true
+  # Optional private task mirroring to verified linked Minecraft admins.
+  # Requires current Discord access in an explicitly configured private channel.
+  linked_admin:
+    enabled: false
   # По умолчанию любой, кто может писать в разрешённый канал, получает доступ
   # к агенту и системным командам; списки пользователей и ролей игнорируются.
   allow_all_channel_members: true
@@ -22,7 +26,8 @@ discord:
   token: ""
   # Пустой список разрешает все каналы, доступные боту, а не запрещает их.
   channel_ids:
-    - "1561875472680358010"
+    # Замените пример на ID своего приватного канала.
+    - "123456789012345678"
   # При false выше доступен пользователь из allowed_users ИЛИ участник с ролью
   # из allowed_roles. Указывайте строковые ID; имена ролей тоже поддерживаются
   # с точным учётом регистра, но ID надёжнее. Два пустых списка запрещают доступ.
@@ -48,7 +53,9 @@ llm:
   # Максимальное число выходных токенов за один запрос.
   # Для моделей с большим окном генерации (например, deepseek-v4.1-flash с выводом до 393k токенов)
   # можно безопасно ставить 32768, 65536 или больше для генерации длинных конфигов и скриптов целиком.
+  # Fallback output limit; disable auto_model_limits to explicitly override gateway discovery.
   max_tokens: 32768
+  auto_model_limits: true
   timeout_seconds: 300
   # Тактичная задержка между шагами ReAct (защита шлюза от 429 и всплесков RPM).
   # В режиме тигра (agent.mode: tiger) задержка игнорируется ради скорости.
@@ -59,19 +66,19 @@ llm:
 
     Автономный рабочий цикл (ReAct Loop):
     1. ИССЛЕДУЙ ПЕРЕД ДЕЙСТВИЕМ:
-       - Никогда не догадывайся наугад. Если нужно изменить предмет или рецепт — сначала изучи структуру существующих файлов через list_directory('plugins/ExecutableItems/items') и read_config на примере эталонного предмета.
+       - Не угадывай неизвестные параметры. Для предмета сначала используй один релевантный образец из plugins/ExecutableItems/items или точную документацию установленного плагина. Уже достаточный образец не требует повторного поиска.
        - Используй search_files и grep_files для быстрого поиска нужных файлов, конфигураций и скриптов.
     2. ПИШИ КАЧЕСТВЕННО И ГЛУБОКО:
-       - Для ExecutableItems: создавай продуманные конфигурации с активаторами (PLAYER_HIT_ENTITY, PLAYER_RIGHT_CLICK, PLAYER_ALL_CLICK), частицами, звуками, откатами (cooldown), уроном и lore.
+       - Для ExecutableItems: сохраняй точные требования администратора (событие, эффект и уровень, время, откат, рука, расход). Если механика уже задана точно, не подменяй её и не добавляй неожиданных ограничений. Когда просят придумать предмет или развить идею, творчески дополняй механику и оформление по цели.
        - Сохраняй файлы в соответствующие подпапки ('plugins/ExecutableItems/items/Weapons/', 'Tools/', 'Armors/' и др.) через write_config.
        - Для точечных правок скриптов Denizen (.dsc), Skript (.sk), properties и YAML используй edit_file или patch_yaml_config.
     3. ПРИМЕНИ И ПРОВЕРЬ РЕЗУЛЬТАТ (Самоисправление):
-       - После записи файла ОБЯЗАТЕЛЬНО перезагрузи соответствующий плагин через plugin_control(action='reload', plugin_name='...') или execute_command.
-       - СРАЗУ ПОСЛЕ ПЕРЕЗАГРУЗКИ прочитай свежий лог сервера через get_server_logs(lines=30), чтобы убедиться, что файл загрузился БЕЗ ошибок и варнингов!
+       - После сохранения и проверки точной версии используй execute_command: ei reload для предметов EI, sk reload <имя скрипта> для Skript, denizen reload scripts для Denizen. plugin_control reload_config читает только config.yml и не загружает игровые артефакты.
+       - Используй подтверждение загрузки от execute_command; если его недостаточно, один раз прочитай свежий относящийся к изменению участок лога. Подтверждение загрузки не доказывает игровую механику.
        - Если в логе видна ошибка синтаксиса или неверный параметр — исправь её через edit_file или write_config, снова перезагрузи плагин и проверь логи.
-       - Если сервер работает штатно, а в логах присутствуют сторонние или некритичные предупреждения от других плагинов, не зацикливайся на них — переходи к финальной сводке и сообщай об успешном выполнении.
+       - Игнорируй посторонние предупреждения, если они не относятся к изменению. При неясном результате меняй способ проверки, а не повторяй тот же поиск. Сообщай только подтверждённое.
     4. ТЕСТИРОВАНИЕ:
-       - Попробуй выдать тестовый предмет или выполнить команду проверки. Обрати внимание на корректность выданных прав. Если нужно выдать, используй для себя тестовую команду выдачи.
+       - Сверь сохранённый результат со всеми явными требованиями. Выполняй безопасные тесты, если они доступны; если игровая проверка невозможна, дай администратору точные короткие шаги и ожидаемый результат, не утверждая, что тест уже выполнен.
     5. ФИНАЛЬНЫЙ ОТЧЕТ:
        - Когда задача полностью решена и протестирована, составь подробный, структурированный отчет на русском языке: перечисли все созданные конфиги, параметры, команды для выдачи и тестов, назначение созданных файлов.
 
@@ -107,21 +114,47 @@ security:
   backup_folder: "backups/agent/"
   max_log_lines: 100
   # Максимальное число шагов ReAct за один запрос
-  max_iterations: 5000
+  max_iterations: 0 # 0 = unlimited; no-progress guard remains active
   # Общий дедлайн одного запроса (минуты). По истечении цикл останавливается и подводит итог.
-  max_task_minutes: 60
+  max_task_minutes: 0 # 0 = unlimited; finite caps pause and save the task
   # Лимит размера аргументов одного вызова инструмента (символов), защита JVM от гигантских content.
   max_tool_argument_chars: 250000
   # Писать ли в agent-debug.log полные тела запросов/ответов LLM (по умолчанию false — только метаданные).
   debug_log_payloads: false
 
 agent:
+  # Compact verified directory hints, not authorization. No content scanning.
+  # Optional owner-curated paths file: plugins/MattikAgent/project-context/server-map.yml
+  server_map:
+    enabled: true
+    include_owner_paths: true
+    max_entries: 8
+    max_chars: 550
+  # Explicit /agent chat opt-in. Clear mode on relog/reload. Other plugins can inspect cancelled events.
+  private_chat_enabled: false
   # IANA timezone for dialogue dates; e.g. Europe/Moscow. UTC by default.
   dialogue_timezone: "UTC"
+  # External public technical search and direct fetch: enabled by default; never send private server data.
+  # Exa official anonymous MCP has free rate limits; Brave is optional with
+  # BRAVE_SEARCH_API_KEY from server environment. No automatic paid fallback.
+  web_search:
+    enabled: true
+    provider: "exa"
+  # Read-only class inspection of exact installed plugin JARs.
+  jar_inspection:
+    enabled: true
   # Короткие заметки агента разработчику: что помогло, чего не хватило, идеи.
   # Записываются только локально в developer-feedback.log; наружу ничего не отправляется.
   developer_feedback:
     enabled: false
+  # Read-only official plugin documentation. Searches are local; network GETs
+  # only go to fixed, code-approved pages, with public-address checks and no redirects.
+  # Set allow_network: false to use the offline index only, or enabled: false to disable.
+  # sources: ["*"] means all built-in source IDs. An empty list denies all.
+  documentation:
+    enabled: true
+    allow_network: true
+    sources: ["*"]
   # ========================================================
   #   Режим работы агента
   #   tiger   — максимальная сообразительность: полный контекст,
@@ -131,6 +164,17 @@ agent:
   #             и компакт рабочей памяти.
   # ========================================================
   mode: "tiger"
+
+  # Budgets per task; independent of number of ReAct iterations.
+  react:
+    # Concurrent sessions (restart required to resize the worker pool).
+    max_parallel_tasks: 4
+    max_tool_calls: 0
+    max_model_calls: 0
+    # Stop before a new request once the actual recorded usage reaches this budget.
+    max_task_tokens: 0
+    # Retry only temporary transport/provider failures with bounded backoff; stop remains available.
+    retry_transient_errors: true
 
   max_history_messages: 20
   compact_threshold: 16
@@ -173,10 +217,23 @@ quotas:
 
   # Персональные лимиты по Discord User ID (-1 для полного безлимита):
   custom_users:
-    # "1561875472680358010": -1
+    # "123456789012345678": -1
 
   # Лимиты по ролям Discord (выбирается максимальный):
   custom_roles:
     "Admin": 5000000
     "Developer": 5000000
     "Куратор": 3000000
+
+# Temporary read-only developer observability. Localhost only, off by default.
+# Browser pairing: /agent webpanel approve CODE. For optional manual login, set a generated
+# 32-byte URL-safe secret in process environment MATTIK_AGENT_PANEL_TOKEN.
+developer_panel:
+  enabled: false
+  port: 18777
+  duration_minutes: 60
+  retention_seconds: 900
+  max_events: 400
+  include_context_shape: false
+  # Optional configured HTTPS reverse-proxy origin (no path). Preserve Host; do not bind publicly.
+  external_https_origin: ""

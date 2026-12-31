@@ -62,7 +62,7 @@ public class DeleteFileTool implements AgentTool {
             return result;
         }
 
-        File file = securityManager.validateAndResolvePath(path);
+        File file = securityManager.validateAndResolveMutationPath(path);
         if (!file.exists()) {
             result.addProperty("success", false);
             result.addProperty("error", "Файл для удаления не найден: " + path);

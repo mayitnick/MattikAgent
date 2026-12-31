@@ -38,7 +38,7 @@ public final class ConfigMigration {
             Map.entry("security.forbidden_files", List.of()),
             Map.entry("llm.api_key", "sk-antigravity"),
             Map.entry("llm.system_prompt", "You are the server assistant for Mattik."),
-            Map.entry("security.max_iterations", 500),
+            Map.entry("security.max_iterations", 0),
             Map.entry("agent.pruning.max_tool_chars", 8_000),
             Map.entry("quotas.enabled", true),
             Map.entry("quotas.custom_roles", Map.of()),

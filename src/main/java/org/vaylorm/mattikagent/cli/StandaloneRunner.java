@@ -114,6 +114,7 @@ public class StandaloneRunner {
         ToolRegistry tools = new ToolRegistry();
         org.vaylorm.mattikagent.tools.ServerCommandDispatcher dispatcher = (rcon != null) ? rcon::sendCommand : null;
         tools.register(new ReadConfigTool(security));
+        tools.register(new org.vaylorm.mattikagent.tools.impl.ValidateArtifactTool(security));
         tools.register(new WriteConfigTool(security, backup, dispatcher));
         tools.register(new EditFileTool(security, backup, dispatcher));
         tools.register(new PatchYamlConfigTool(security, backup));
@@ -130,6 +131,12 @@ public class StandaloneRunner {
         tools.register(new RconPlayerActionTool(rcon));
         tools.register(new LoadSkillTool(skillManager));
         tools.register(new SaveSkillTool(skillManager));
+        tools.register(new FindSkillsTool(skillManager));
+        org.vaylorm.mattikagent.documentation.DocumentationTools.register(tools, () -> config);
+        if (config.isJarInspectionEnabled())
+            org.vaylorm.mattikagent.jarinspection.JarInspectionTools.register(tools, serverRoot, () -> config.isJarInspectionEnabled());
+        if (config.isWebSearchEnabled())
+            org.vaylorm.mattikagent.websearch.WebSearchTools.register(tools, () -> config.isWebSearchEnabled(), () -> config.getWebSearchProvider());
 
         LLMClient llmClient = new LLMClient(config, logger, debugLogger);
         AgentEngine engine = new AgentEngine(llmClient, tools, config, logger, serverRoot, debugLogger);
@@ -261,7 +268,7 @@ public class StandaloneRunner {
                 }
                 System.out.println(GOLD + "📚 Доступные навыки агента (" + list.size() + " шт.):" + RESET);
                 for (var s : list) {
-                    System.out.println(CYAN + "  • " + s.name() + RESET + GRAY + " — " + s.description() + RESET);
+                    System.out.println(CYAN + "  • " + s.name() + " [" + s.status() + "]" + RESET + GRAY + " — " + s.description() + RESET);
                 }
                 System.out.println(GRAY + "Просмотр рецепта: /skill <название>" + RESET);
             }
@@ -270,12 +277,21 @@ public class StandaloneRunner {
                     System.out.println(RED + "Использование: /skill <название>" + RESET);
                     return;
                 }
-                String content = engine.getSkillManager().loadSkillContent(arg);
-                if (content == null) {
+                var skill = engine.getSkillManager().loadSkill(arg);
+                if (skill == null) {
                     System.out.println(RED + "Скилл '" + arg + "' не найден." + RESET);
                     return;
                 }
-                System.out.println(GOLD + "📖 Навык " + arg + ":\n" + RESET + content);
+                System.out.println(GOLD + "📖 Навык " + arg + " [" + skill.info().status() + "] версия " + skill.info().version().substring(0, 12) + ":\n" + RESET + skill.content());
+            }
+            case "/skillverify" -> {
+                String[] reviewParts = arg.split("\\s+", 3);
+                if (reviewParts.length != 3) {
+                    System.out.println(GOLD + "Просмотри /skill <id>, затем /skillverify <id> <версия> <доказательство проверки>" + RESET);
+                    return;
+                }
+                var review = engine.getSkillManager().verify(reviewParts[0], reviewParts[1], "local-operator", reviewParts[2]);
+                System.out.println((review.success() ? GREEN + "Навык подтверждён." : RED + review.error()) + RESET);
             }
             case "/clear" -> {
                 engine.clearSession(sessionId);

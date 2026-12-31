@@ -9,8 +9,9 @@ import org.vaylorm.mattikagent.tools.ServerCommandDispatcher;
 import org.vaylorm.mattikagent.tools.ToolArgsHelper;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -54,6 +55,10 @@ public class EditFileTool implements AgentTool {
         pathProp.addProperty("type", "string");
         pathProp.addProperty("description", "Относительный путь к файлу (например: 'plugins/Denizen/scripts/3 Chat.dsc')");
         properties.add("path", pathProp);
+        JsonObject versionProp = new JsonObject();
+        versionProp.addProperty("type", "string");
+        versionProp.addProperty("description", "Optional version from read_config (or missing for creation). Rejects stale snapshots.");
+        properties.add("expected_version", versionProp);
 
         JsonObject oldProp = new JsonObject();
         oldProp.addProperty("type", "string");
@@ -114,98 +119,78 @@ public class EditFileTool implements AgentTool {
             return result;
         }
 
-        File file = securityManager.validateAndResolvePath(path);
-        if (!file.exists()) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Файл не найден: " + path);
-            return result;
-        }
-
-        if (file.isDirectory()) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Указан путь к директории, а не файлу: " + path);
-            return result;
-        }
-
-        String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-
-        // 1. Нормализация переводов строк
-        String normalizedContent = content.replace("\r\n", "\n");
-        String targetOld = oldText.replace("\r\n", "\n");
-        String targetNew = newText.replace("\r\n", "\n");
-
-        String matchToReplace = null;
-
-        if (normalizedContent.contains(targetOld)) {
-            matchToReplace = targetOld;
-        } else {
-            // 2. Пробуем убрать префиксы номеров строк (например "12: ")
-            String strippedOld = targetOld.replaceAll("(?m)^\\s*\\d+:\\s*", "");
-            if (normalizedContent.contains(strippedOld)) {
-                matchToReplace = strippedOld;
-            } else {
-                // 3. Умный поиск с толерантностью к табам и пробелам (Fuzzy Whitespace Match)
-                matchToReplace = findFuzzyWhitespaceMatch(normalizedContent, targetOld);
-                if (matchToReplace == null && !strippedOld.equals(targetOld)) {
-                    matchToReplace = findFuzzyWhitespaceMatch(normalizedContent, strippedOld);
+        File file = securityManager.validateAndResolveMutationPath(path);
+        Path canonical = SafeTextFile.canonical(file);
+        synchronized (SafeTextFile.lock(canonical)) {
+            try {
+                if (!Files.exists(canonical, LinkOption.NOFOLLOW_LINKS)) {
+                    return SafeTextFile.error("FILE_NOT_FOUND", "File not found: " + path);
                 }
-            }
-        }
+                SafeTextFile.Snapshot existing = SafeTextFile.read(canonical);
+                SafeTextFile.checkExpected(args, existing);
+                SafeTextFile.requireMutable(existing);
+                String normalizedContent = existing.normalized();
+                String targetOld = SafeTextFile.normalize(oldText);
+                String targetNew = SafeTextFile.normalize(newText);
+                if (targetOld.isEmpty()) return SafeTextFile.error("INVALID_ARGUMENTS", "old_text must not be empty.");
 
-        if (matchToReplace == null) {
-            String hint = findClosestLineSnippet(normalizedContent, targetOld);
-            result.addProperty("success", false);
-            result.addProperty("error", "Фрагмент old_text не найден в файле '" + path + "'." +
-                    (hint != null ? " Ближайший похожий фрагмент в файле на " + hint : "") +
-                    ". Совет: при сложных правках используйте 'write_config' для чистой перезаписи.");
-            return result;
-        }
+                String matchToReplace = null;
 
-        // Создаем резервную копию перед изменением
-        File backup = backupManager.createBackup(file);
-
-        String updatedContent;
-        int replacementsCount;
-
-        if (replaceAll) {
-            replacementsCount = countOccurrences(normalizedContent, matchToReplace);
-            updatedContent = normalizedContent.replace(matchToReplace, targetNew);
-        } else {
-            replacementsCount = 1;
-            int index = normalizedContent.indexOf(matchToReplace);
-            updatedContent = normalizedContent.substring(0, index) + targetNew + normalizedContent.substring(index + matchToReplace.length());
-        }
-
-        Files.writeString(file.toPath(), updatedContent, StandardCharsets.UTF_8);
-
-        result.addProperty("success", true);
-        result.addProperty("path", path);
-        result.addProperty("replacements_count", replacementsCount);
-        if (backup != null) {
-            result.addProperty("backup_file", backup.getName());
-        }
-
-        // Турбо-действие: мгновенная перезагрузка
-        if (args.has("reload_command") && !args.get("reload_command").isJsonNull()) {
-            String reloadCmd = args.get("reload_command").getAsString().trim();
-            if (reloadCmd.startsWith("/")) reloadCmd = reloadCmd.substring(1);
-
-            if (!reloadCmd.isEmpty() && commandDispatcher != null) {
-                try {
-                    String reloadOutput = commandDispatcher.dispatch(reloadCmd);
-                    result.addProperty("reload_executed", true);
-                    result.addProperty("reload_command", reloadCmd);
-                    result.addProperty("reload_output", reloadOutput.isEmpty() ? "(выполнено без вывода)" : reloadOutput);
-                } catch (Exception e) {
-                    result.addProperty("reload_executed", false);
-                    result.addProperty("reload_error", "Ошибка при выполнении reload_command: " + e.getMessage());
+                if (normalizedContent.contains(targetOld)) {
+                    matchToReplace = targetOld;
+                } else {
+                    // 2. Пробуем убрать префиксы номеров строк (например "12: ")
+                    String strippedOld = targetOld.replaceAll("(?m)^\\s*\\d+:\\s*", "");
+                    if (!strippedOld.isEmpty() && normalizedContent.contains(strippedOld)) {
+                        matchToReplace = strippedOld;
+                    } else {
+                        // 3. Умный поиск с толерантностью к табам и пробелам (Fuzzy Whitespace Match)
+                        matchToReplace = findFuzzyWhitespaceMatch(normalizedContent, targetOld);
+                        if (matchToReplace == null && !strippedOld.isEmpty() && !strippedOld.equals(targetOld)) {
+                            matchToReplace = findFuzzyWhitespaceMatch(normalizedContent, strippedOld);
+                        }
+                    }
                 }
-            }
-        }
 
-        result.addProperty("message", "Успешно заменено фрагментов: " + replacementsCount + " в '" + path + "'." +
-                (backup != null ? " Бэкап сохранен в " + backup.getName() : "") +
-                (result.has("reload_output") ? " [Reload: " + result.get("reload_output").getAsString() + "]" : ""));
+                if (matchToReplace == null || matchToReplace.isEmpty()) {
+                    String hint = findClosestLineSnippet(normalizedContent, targetOld);
+                    return SafeTextFile.error("OLD_TEXT_NOT_FOUND", "Fragment old_text not found in current file. Read the relevant lines again before retrying."
+                            + (hint != null ? " Closest line number: " + hint : ""));
+                }
+
+                int matches = countOccurrences(normalizedContent, matchToReplace);
+                if (matches > 1 && !replaceAll) {
+                    return SafeTextFile.error("AMBIGUOUS_MATCH", "old_text occurs " + matches
+                            + " times. Supply a larger unique fragment, or explicitly use replace_all if intended.");
+                }
+                String updatedContent;
+                int replacementsCount;
+
+                if (replaceAll) {
+                    replacementsCount = countOccurrences(normalizedContent, matchToReplace);
+                    updatedContent = normalizedContent.replace(matchToReplace, targetNew);
+                } else {
+                    replacementsCount = 1;
+                    int index = normalizedContent.indexOf(matchToReplace);
+                    updatedContent = normalizedContent.substring(0, index) + targetNew + normalizedContent.substring(index + matchToReplace.length());
+                }
+
+                byte[] bytes = SafeTextFile.encode(existing, updatedContent);
+                JsonObject syntaxError = ValidateArtifactTool.prospectiveSyntaxError(canonical, bytes);
+                if (syntaxError != null) return syntaxError;
+                SafeTextFile.assertUnchanged(canonical, existing);
+                File backup = backupManager.createBackup(file);
+                SafeTextFile.replace(canonical, existing, bytes);
+                result.addProperty("success", true);
+                result.addProperty("write_committed", true);
+                result.addProperty("path", path);
+                result.addProperty("version", SafeTextFile.digest(bytes));
+                result.addProperty("replacements_count", replacementsCount);
+                if (backup != null) result.addProperty("backup_file", backup.getName());
+                ReloadResult.record(args, result, commandDispatcher);
+                result.addProperty("message", "File edited atomically; replacements: " + replacementsCount + ". Reload result is separate.");
+            } catch (SafeTextFile.FileFailure e) { return SafeTextFile.error(e); }
+        }
 
         return result;
     }
@@ -287,7 +272,7 @@ public class EditFileTool implements AgentTool {
         }
 
         if (bestIndex != -1) {
-            return "строке " + (bestIndex + 1) + ": '" + lines[bestIndex].stripTrailing() + "'";
+            return Integer.toString(bestIndex + 1);
         }
         return null;
     }

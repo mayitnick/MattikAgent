@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.logging.Logger;
@@ -82,11 +84,14 @@ public class BackupManager {
         String legacySuffix = "_" + targetFile.getName() + ".bak";
 
         try (var stream = Files.list(backupRoot)) {
-            var allBackups = stream.map(Path::toFile).toList();
+            var allBackups = stream.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                    .map(Path::toFile).toList();
 
             // Сначала ищем точное совпадение по относительному пути (защита от коллизий config.yml)
             File exactMatch = allBackups.stream()
-                    .filter(f -> f.getName().endsWith(exactKeySuffix))
+                     .filter(f -> f.getName().endsWith(exactKeySuffix)
+                            && f.getName().substring(0, f.getName().length() - exactKeySuffix.length())
+                            .matches("\\d{8}_\\d{6}_\\d{3}(?:_[0-9a-fA-F-]{36})?"))
                     .max((f1, f2) -> Long.compare(f1.lastModified(), f2.lastModified()))
                     .orElse(null);
 
@@ -96,7 +101,9 @@ public class BackupManager {
 
             // Fallback для старых бэкапов
             return allBackups.stream()
-                    .filter(f -> f.getName().endsWith(legacySuffix))
+                     .filter(f -> f.getName().endsWith(legacySuffix)
+                            && f.getName().substring(0, f.getName().length() - legacySuffix.length())
+                            .matches("\\d{8}_\\d{6}(?:_\\d{3})?"))
                     .max((f1, f2) -> Long.compare(f1.lastModified(), f2.lastModified()))
                     .orElse(null);
         } catch (Exception e) {
@@ -120,7 +127,18 @@ public class BackupManager {
         if (latest == null || !latest.exists()) {
             return null;
         }
-        Files.copy(latest.toPath(), targetFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Path target = targetFile.getCanonicalFile().toPath();
+        Files.createDirectories(target.getParent());
+        Path temporary = Files.createTempFile(target.getParent(), ".mattik-rollback-", ".tmp");
+        try {
+            Files.copy(latest.toPath(), temporary, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(target) && Files.getFileAttributeView(target, java.nio.file.attribute.PosixFileAttributeView.class) != null) {
+                Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target));
+            }
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
         logger.info("[BackupManager] Файл '" + targetFile.getName() + "' успешно восстановлен из бэкапа: " + latest.getName());
         return latest;
     }

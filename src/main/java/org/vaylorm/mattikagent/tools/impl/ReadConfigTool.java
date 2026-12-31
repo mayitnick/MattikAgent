@@ -8,9 +8,8 @@ import org.vaylorm.mattikagent.tools.ToolArgsHelper;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import java.io.StringReader;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,6 +67,7 @@ public class ReadConfigTool implements AgentTool {
     @Override
     public JsonObject execute(JsonObject args) throws Exception {
         JsonObject result = new JsonObject();
+        if (args == null) return SafeTextFile.error("INVALID_ARGUMENTS", "Arguments are required.");
         String path = ToolArgsHelper.getPath(args);
         if (path == null) {
             result.addProperty("success", false);
@@ -91,18 +91,36 @@ public class ReadConfigTool implements AgentTool {
         }
 
         int targetStart = Math.max(1, offset);
-        int targetEnd = targetStart + limit;
+        long targetEnd = (long) targetStart + limit;
         int currentLineNum = 0;
         int linesRead = 0;
+        int truncatedLines = 0;
+        boolean pageFull = false;
         StringBuilder numberedContent = new StringBuilder();
 
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+        SafeTextFile.Snapshot snapshot;
+        Path canonical = SafeTextFile.canonical(file);
+        try { synchronized (SafeTextFile.lock(canonical)) { snapshot = SafeTextFile.read(canonical); } }
+        catch (SafeTextFile.FileFailure e) { return SafeTextFile.error(e); }
+        result.addProperty("version", snapshot.version());
+        result.addProperty("encoding", snapshot.bom() ? "UTF-8 BOM" : "UTF-8");
+        result.addProperty("line_endings", snapshot.ending().name());
+        try (BufferedReader reader = new BufferedReader(new StringReader(snapshot.text()))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 currentLineNum++;
-                if (currentLineNum >= targetStart && currentLineNum < targetEnd) {
-                    numberedContent.append(currentLineNum).append(": ").append(maskSensitiveLine(line)).append("\n");
-                    linesRead++;
+                if (!pageFull && currentLineNum >= targetStart && currentLineNum < targetEnd) {
+                    boolean lineTruncated = line.length() > 4096;
+                    String preview = lineTruncated ? line.substring(0, 4096) : line;
+                    String rendered = currentLineNum + ": " + maskSensitiveLine(preview)
+                            + (lineTruncated ? " … [line preview truncated; do not use as exact old_text]" : "") + "\n";
+                    if (numberedContent.length() + rendered.length() > 24_000 && linesRead > 0) {
+                        pageFull = true;
+                    } else {
+                        numberedContent.append(rendered);
+                        linesRead++;
+                        if (lineTruncated) truncatedLines++;
+                    }
                 }
             }
         }
@@ -117,7 +135,7 @@ public class ReadConfigTool implements AgentTool {
         }
 
         int startIdx = Math.min(targetStart, totalLines);
-        int endIdx = Math.min(targetStart + linesRead - 1, totalLines);
+        int endIdx = (int) Math.min((long) targetStart + linesRead - 1, totalLines);
 
         result.addProperty("success", true);
         result.addProperty("path", path);
@@ -125,11 +143,14 @@ public class ReadConfigTool implements AgentTool {
         result.addProperty("offset", targetStart);
         result.addProperty("limit", limit);
         result.addProperty("lines_read", linesRead);
+        if (truncatedLines > 0) result.addProperty("truncated_line_count", truncatedLines);
         result.addProperty("content", numberedContent.toString().stripTrailing());
 
-        boolean hasMore = currentLineNum < 0 || endIdx < totalLines;
+        boolean hasMore = linesRead > 0 && (long) targetStart + linesRead <= totalLines;
         result.addProperty("has_more", hasMore);
-        if (hasMore) {
+        if (linesRead == 0) {
+            result.addProperty("message", "Offset is beyond the end of the file. Total lines: " + totalLines);
+        } else if (hasMore) {
             result.addProperty("next_offset", endIdx + 1);
             result.addProperty("message", "Прочитано строк " + startIdx + "-" + endIdx + " из " + totalLines + ". Для продолжения чтения вызовите read_config с offset: " + (endIdx + 1) + ".");
         } else {

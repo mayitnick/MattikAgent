@@ -118,18 +118,43 @@ public class RconClient implements AutoCloseable {
         }
 
         int cmdReqId = requestIdCounter.incrementAndGet();
-        sendPacket(cmdReqId, TYPE_COMMAND, command.trim());
-
-        Packet response = readPacket();
-        if (response.requestId != cmdReqId) {
-            // Иногда сервер может прислать запоздавший пакет
-            if (response.requestId == -1) {
-                this.authenticated = false;
-                throw new IOException("RCON: Сессия была сброшена сервером.");
+        StringBuilder collected=new StringBuilder();
+        boolean received=false;
+        try {
+            sendPacket(cmdReqId, TYPE_COMMAND, command.trim());
+            Packet response=readPacket();
+            if(response.requestId!=cmdReqId || response.type!=TYPE_RESPONSE)
+                throw new IOException("RCON: response correlation mismatch");
+            received=true;
+            collected.append(response.payload);
+            // Vanilla/Paper Minecraft handles unknown request types by returning one
+            // response with that request ID, without running a console command.
+            // Send it *after* the first reply to avoid TCP coalescing with the command.
+            int markerId=requestIdCounter.incrementAndGet();
+            sendPacket(markerId,TYPE_RESPONSE,"");
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            int parts=1;
+            while(parts++<256 && collected.length()<256*1024) {
+                long millis=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+                if(millis<=0)break;
+                socket.setSoTimeout((int)Math.max(1,millis));
+                response=readPacket();
+                if(response.requestId==markerId && response.type==TYPE_RESPONSE) {
+                    if(!response.payload.equals("Unknown request 0"))throw new IOException("RCON: unexpected response delimiter");
+                    socket.setSoTimeout(5000);
+                    return cleanMinecraftFormatting(collected.toString());
+                }
+                if(response.requestId!=cmdReqId || response.type!=TYPE_RESPONSE)
+                    throw new IOException("RCON: unexpected response packet ID or type");
+                collected.append(response.payload);
             }
+            close();
+            return cleanMinecraftFormatting(collected.toString())+"\n[command sender output truncated: RCON response limit]";
+        } catch(IOException e) {
+            close(); // no stale packet may be consumed as the next response
+            if(!received)throw e; // command outcome unknown, do not replay
+            return cleanMinecraftFormatting(collected.toString())+"\n[command sender output truncated: RCON response incomplete]";
         }
-
-        return cleanMinecraftFormatting(response.payload);
     }
 
     public synchronized boolean isConnected() {

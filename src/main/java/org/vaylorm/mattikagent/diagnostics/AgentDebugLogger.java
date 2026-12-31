@@ -57,7 +57,9 @@ public final class AgentDebugLogger implements AutoCloseable {
     private final Gson gson = new Gson();
     private final List<String> secrets = new ArrayList<>();
     private final ExecutorService archiveExecutor;
+    private volatile DeveloperPanel developerPanel;
     private boolean unavailable;
+    private boolean closed;
 
     public AgentDebugLogger(File serverRoot, AgentConfig config, Logger logger) {
         this(serverRoot, config, logger, DEFAULT_MAX_FILE_SIZE);
@@ -95,7 +97,10 @@ public final class AgentDebugLogger implements AutoCloseable {
     }
 
     public synchronized void event(String type, JsonElement data) {
-        if (unavailable) return;
+        if (closed) return;
+        DeveloperPanel panel=developerPanel;
+        if(panel!=null)try{panel.accept(type,data);}catch(RuntimeException ignored){}
+        if(unavailable)return;
         try {
             JsonObject entry = new JsonObject();
             entry.addProperty("timestamp", Instant.now().toString());
@@ -115,6 +120,14 @@ public final class AgentDebugLogger implements AutoCloseable {
         JsonObject data = new JsonObject();
         data.addProperty(key, value);
         event(type, data);
+    }
+
+    public void setDeveloperPanel(DeveloperPanel panel){this.developerPanel=panel;}
+    public boolean isDeveloperContextShapeEnabled(){
+        DeveloperPanel panel=developerPanel;return panel!=null&&panel.contextShapeEnabled();
+    }
+    public void developerOnlyEvent(String type,JsonObject data){
+        DeveloperPanel panel=developerPanel;if(panel!=null)try{panel.accept(type,data);}catch(RuntimeException ignored){}
     }
 
     public File getLogFile() {
@@ -244,8 +257,12 @@ public final class AgentDebugLogger implements AutoCloseable {
 
     @Override
     public void close() {
-        event("logger.stopped", new JsonObject());
-        archiveExecutor.shutdown();
+        synchronized (this) {
+            if (closed) return;
+            event("logger.stopped", new JsonObject());
+            closed = true;
+            archiveExecutor.shutdown();
+        }
         try {
             archiveExecutor.awaitTermination(10, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {

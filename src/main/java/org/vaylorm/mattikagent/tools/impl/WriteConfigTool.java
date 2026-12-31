@@ -8,8 +8,9 @@ import org.vaylorm.mattikagent.tools.ServerCommandDispatcher;
 import org.vaylorm.mattikagent.tools.ToolArgsHelper;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.LinkOption;
 
 public class WriteConfigTool implements AgentTool {
 
@@ -48,6 +49,10 @@ public class WriteConfigTool implements AgentTool {
         pathProp.addProperty("type", "string");
         pathProp.addProperty("description", "Относительный путь к файлу для записи");
         properties.add("path", pathProp);
+        JsonObject versionProp = new JsonObject();
+        versionProp.addProperty("type", "string");
+        versionProp.addProperty("description", "Optional version from read_config (or missing for creation). Rejects stale snapshots.");
+        properties.add("expected_version", versionProp);
 
         JsonObject contentProp = new JsonObject();
         contentProp.addProperty("type", "string");
@@ -94,48 +99,32 @@ public class WriteConfigTool implements AgentTool {
             return result;
         }
 
-        File file = securityManager.validateAndResolvePath(path);
-
-        File backup = null;
-        if (file.exists()) {
-            backup = backupManager.createBackup(file);
-        } else {
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
+        File file = securityManager.validateAndResolveMutationPath(path);
+        Path canonical = SafeTextFile.canonical(file);
+        synchronized (SafeTextFile.lock(canonical)) {
+            try {
+                SafeTextFile.Snapshot existing = Files.exists(canonical, LinkOption.NOFOLLOW_LINKS)
+                        ? SafeTextFile.read(canonical) : null;
+                SafeTextFile.checkExpected(args, existing);
+                byte[] bytes = SafeTextFile.encode(existing, content);
+                JsonObject syntaxError = ValidateArtifactTool.prospectiveSyntaxError(canonical, bytes);
+                if (syntaxError != null) return syntaxError;
+                SafeTextFile.assertUnchanged(canonical, existing);
+                File backup = existing != null ? backupManager.createBackup(file) : null;
+                SafeTextFile.replace(canonical, existing, bytes);
+                result.addProperty("success", true);
+                result.addProperty("write_committed", true);
+                result.addProperty("created", existing == null);
+                result.addProperty("path", path);
+                result.addProperty("version", SafeTextFile.digest(bytes));
+                result.addProperty("bytes_written", bytes.length);
+                if (backup != null) result.addProperty("backup_file", backup.getName());
+                ReloadResult.record(args, result, commandDispatcher);
+                result.addProperty("message", "File committed atomically. Reload result (if requested) is reported separately.");
+            } catch (SafeTextFile.FileFailure e) {
+                return SafeTextFile.error(e);
             }
         }
-
-        Files.writeString(file.toPath(), content, StandardCharsets.UTF_8);
-
-        result.addProperty("success", true);
-        result.addProperty("path", path);
-        result.addProperty("bytes_written", content.getBytes(StandardCharsets.UTF_8).length);
-        if (backup != null) {
-            result.addProperty("backup_file", backup.getName());
-        }
-
-        // Турбо-действие: мгновенная перезагрузка при наличии reload_command
-        if (args.has("reload_command") && !args.get("reload_command").isJsonNull()) {
-            String reloadCmd = args.get("reload_command").getAsString().trim();
-            if (reloadCmd.startsWith("/")) reloadCmd = reloadCmd.substring(1);
-
-            if (!reloadCmd.isEmpty() && commandDispatcher != null) {
-                try {
-                    String reloadOutput = commandDispatcher.dispatch(reloadCmd);
-                    result.addProperty("reload_executed", true);
-                    result.addProperty("reload_command", reloadCmd);
-                    result.addProperty("reload_output", reloadOutput.isEmpty() ? "(команда выполнена без вывода)" : reloadOutput);
-                } catch (Exception e) {
-                    result.addProperty("reload_executed", false);
-                    result.addProperty("reload_error", "Ошибка при выполнении reload_command: " + e.getMessage());
-                }
-            }
-        }
-
-        result.addProperty("message", "Файл '" + path + "' успешно записан." +
-                (backup != null ? " Создан бэкап: " + backup.getName() : " (создан новый файл)") +
-                (result.has("reload_output") ? " [Reload: " + result.get("reload_output").getAsString() + "]" : ""));
 
         return result;
     }

@@ -66,6 +66,17 @@ public class SecurityManager {
         }
 
         Path relativeResolved = serverRoot.toPath().relativize(resolved);
+        // The engine owns session history and project-context storage. Generic tools,
+        // recursive search, and mutation paths cannot read or alter cross-session state.
+        if (relativeResolved.getNameCount() >= 3
+                && relativeResolved.getName(0).toString().equalsIgnoreCase("plugins")
+                && relativeResolved.getName(1).toString().equalsIgnoreCase("MattikAgent")) {
+            String managed = relativeResolved.getName(2).toString().toLowerCase(java.util.Locale.ROOT);
+            if (managed.equals("project-context") || managed.equals("sessions.json") || managed.startsWith(".sessions-")) {
+                throw new SecurityException("Session/context storage is engine-managed and inaccessible to generic tools.");
+            }
+        }
+
         // Запрещённый каталог запрещает и все вложенные объекты.
         for (String forbidden : forbiddenFiles) {
             if (!forbidden.isBlank() && resolved.endsWith(forbidden)) {
@@ -116,6 +127,18 @@ public class SecurityManager {
         return resolved.toFile();
     }
 
+    /** SkillManager owns the skill store and history; generic writes cannot bypass revision/status checks. */
+    public File validateAndResolveMutationPath(String relativePath) throws SecurityException {
+        File file = validateAndResolvePath(relativePath);
+        Path relative = serverRoot.toPath().relativize(file.toPath().toAbsolutePath().normalize());
+        if (relative.getNameCount() >= 3
+                && relative.getName(0).toString().equalsIgnoreCase("plugins")
+                && relative.getName(1).toString().equalsIgnoreCase("MattikAgent")
+                && relative.getName(2).toString().equalsIgnoreCase("skills")) {
+            throw new SecurityException("Skill store is managed: use load_skill/save_skill (with expected_version), not generic file writes.");
+        }
+        return file;
+    }
     /** Проверяет элемент рекурсивного обхода по той же политике, что и исходный путь. */
     public boolean isPathAllowed(File file) {
         try {

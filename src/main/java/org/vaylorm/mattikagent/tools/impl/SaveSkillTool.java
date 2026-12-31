@@ -5,102 +5,55 @@ import com.google.gson.JsonObject;
 import org.vaylorm.mattikagent.skills.SkillManager;
 import org.vaylorm.mattikagent.tools.AgentTool;
 
-/**
- * Инструмент сохранения нового навыка (Skill) в базу знаний агента.
- */
+/** A proposed recipe is not a verified fact. */
 public class SaveSkillTool implements AgentTool {
-
-    private final SkillManager skillManager;
-
-    public SaveSkillTool(SkillManager skillManager) {
-        this.skillManager = skillManager;
+    private final SkillManager manager;
+    public SaveSkillTool(SkillManager manager) { this.manager = manager; }
+    @Override public String getName() { return "save_skill"; }
+    @Override public String getDescription() {
+        return "Сохраняет повторно используемый рецепт как DRAFT. Только после сложной решённой задачи или явной просьбы. Сначала load_skill для обновления; передай его version как expected_version. Не создавай дубли, не сохраняй секреты, личные данные или сырые логи. Проверенный статус присваивает человек, а не модель.";
     }
-
-    @Override
-    public String getName() {
-        return "save_skill";
+    @Override public JsonObject getParametersSchema() {
+        JsonObject schema = new JsonObject(); schema.addProperty("type", "object");
+        JsonObject p = new JsonObject();
+        field(p, "name", "Stable skill ID (letters, digits, hyphens, underscores).");
+        field(p, "description", "One short line: when to use this recipe.");
+        field(p, "content", "Markdown recipe, context, prerequisites, validation, rollback; no duplicate YAML header.");
+        field(p, "expected_version", "Exact version from load_skill for update; omit or use missing for create.");
+        field(p, "applies_to", "Plugin names and known versions, or unknown. Do not invent versions.");
+        field(p, "evidence", "Concise source or observed test result; distinguish observed from unverified. No raw secrets or logs.");
+        schema.add("properties", p); JsonArray required = new JsonArray();
+        for (String key : new String[]{"name", "description", "content"}) required.add(key);
+        schema.add("required", required); return schema;
     }
-
-    @Override
-    public String getDescription() {
-        return "Создаёт или обновляет навык в папке plugins/MattikAgent/skills/. Используй ТОЛЬКО по просьбе администратора или после успешного решения сложной нетривиальной архитектурной задачи, чтобы не тратить шаги в будущем. Не создавай скиллы на простые разовые правки.";
+    static void field(JsonObject p, String name, String description) {
+        JsonObject prop = new JsonObject(); prop.addProperty("type", "string"); prop.addProperty("description", description); p.add(name, prop);
     }
-
-    @Override
-    public JsonObject getParametersSchema() {
-        JsonObject schema = new JsonObject();
-        schema.addProperty("type", "object");
-
-        JsonObject properties = new JsonObject();
-
-        JsonObject nameProp = new JsonObject();
-        nameProp.addProperty("type", "string");
-        nameProp.addProperty("description", "Уникальное системное имя скилла латиницей через дефис (например: 'custom-origins-race', 'executable-items-bows')");
-        properties.add("name", nameProp);
-
-        JsonObject descProp = new JsonObject();
-        descProp.addProperty("type", "string");
-        descProp.addProperty("description", "Краткое описание на 1 строку: когда использовать этот скилл и какую задачу он решает");
-        properties.add("description", descProp);
-
-        JsonObject contentProp = new JsonObject();
-        contentProp.addProperty("type", "string");
-        contentProp.addProperty("description", "Подробное руководство в формате Markdown: пошаговый алгоритм, канонический шаблон конфигурации, частые ошибки, команды перезагрузки и тестов");
-        properties.add("content", contentProp);
-
-        schema.add("properties", properties);
-        JsonArray required = new JsonArray();
-        required.add("name");
-        required.add("description");
-        required.add("content");
-        schema.add("required", required);
-
-        return schema;
+    static String value(JsonObject a, String... names) {
+        if (a == null) return "";
+        for (String n : names) if (a.has(n) && a.get(n).isJsonPrimitive() && a.get(n).getAsJsonPrimitive().isString()) return a.get(n).getAsString();
+        return "";
     }
-
-    @Override
-    public JsonObject execute(JsonObject args) throws Exception {
-        JsonObject result = new JsonObject();
-
-        String name = "";
-        for (String k : java.util.List.of("name", "skill_name", "skill", "id")) {
-            if (args.has(k) && !args.get(k).isJsonNull()) {
-                name = args.get(k).getAsString().trim();
-                break;
-            }
+    static JsonObject metadata(SkillManager.SkillInfo info) {
+        JsonObject r = new JsonObject(); r.addProperty("name", info.name()); r.addProperty("description", info.description());
+        r.addProperty("status", info.status().name()); r.addProperty("version", info.version());
+        r.addProperty("applies_to", info.appliesTo()); r.addProperty("evidence", info.evidence());
+        r.addProperty("verified_at", info.verifiedAt()); r.addProperty("verified_by", info.verifiedBy());
+        r.addProperty("legacy_duplicate", info.legacyDuplicate()); return r;
+    }
+    @Override public JsonObject execute(JsonObject args) {
+        String expected = value(args, "expected_version");
+        SkillManager.SaveResult saved = manager.save(value(args,"name","skill_name","skill","id"),
+                value(args,"description","desc","summary"), value(args,"content","text","guide","recipe","body"),
+                expected.isBlank() ? null : expected, value(args,"applies_to"), value(args,"evidence"));
+        JsonObject r = saved.info() == null ? new JsonObject() : metadata(saved.info());
+        r.addProperty("success", saved.success());
+        if (!saved.success()) r.addProperty("error", saved.error());
+        else {
+            r.addProperty("created", saved.created()); r.addProperty("unchanged", saved.unchanged());
+            r.addProperty("write_committed", !saved.unchanged());
+            r.addProperty("message", saved.unchanged() ? "Recipe already identical; no write." : "Recipe saved atomically as DRAFT, prior version retained. This is not a verified game mechanic.");
         }
-        String description = "";
-        for (String k : java.util.List.of("description", "desc", "summary")) {
-            if (args.has(k) && !args.get(k).isJsonNull()) {
-                description = args.get(k).getAsString().trim();
-                break;
-            }
-        }
-        String content = "";
-        for (String k : java.util.List.of("content", "text", "guide", "recipe", "body")) {
-            if (args.has(k) && !args.get(k).isJsonNull()) {
-                content = args.get(k).getAsString();
-                break;
-            }
-        }
-
-        if (name.isEmpty() || description.isEmpty() || content.isBlank()) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Параметры 'name', 'description' и 'content' обязательны.");
-            return result;
-        }
-
-        boolean saved = skillManager.saveSkill(name, description, content);
-        if (!saved) {
-            result.addProperty("success", false);
-            result.addProperty("error", "Не удалось сохранить файл скилла на диск.");
-            return result;
-        }
-
-        result.addProperty("success", true);
-        result.addProperty("name", name);
-        result.addProperty("message", "Скилл '" + name + "' успешно сохранён! Теперь он появится в <available_skills> для будущих задач.");
-
-        return result;
+        return r;
     }
 }

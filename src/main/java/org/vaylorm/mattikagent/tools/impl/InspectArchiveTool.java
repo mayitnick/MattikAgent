@@ -201,6 +201,7 @@ public class InspectArchiveTool implements AgentTool {
 
         } catch (SecurityException se) {
             response.addProperty("success", false);
+            response.addProperty("error_code", "SecurityException");
             response.addProperty("error", "Отказ безопасности: " + se.getMessage());
             return response;
         } catch (Exception e) {

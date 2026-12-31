@@ -70,6 +70,11 @@ public class DiscordManager {
         }
     }
 
+    public String resumeLinked(org.vaylorm.mattikagent.linked.LinkedTaskContinuity.Route route,String feedback) {
+        if (!(activeGateway instanceof DiscordSRVGateway gateway)) return "Продолжение через DiscordSRV недоступно.";
+        return gateway.resumeLinked(route,feedback);
+    }
+
     public boolean isConnected() {
         return activeGateway != null && activeGateway.isConnected();
     }

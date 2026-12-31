@@ -42,6 +42,55 @@ public class TokenQuotaManager {
         }
     }
 
+    /**
+     * A lease for one Discord execution slice. Finite quotas reserve their entire
+     * available allowance under the same lock as the check; unlimited is -1.
+     * Settlement is idempotent and only records tokens used by this slice.
+     */
+    public static final class RunReservation {
+        private final TokenQuotaManager manager;
+        private final String userId;
+        private final QuotaCheckResult quota;
+        private final long allowance, reserved;
+        private final boolean outstandingReservation;
+        private boolean settled;
+        private RunReservation(TokenQuotaManager manager,String userId,QuotaCheckResult quota,long allowance,long reserved,boolean outstandingReservation) {
+            this.manager=manager;
+            this.userId=userId;
+            this.quota=quota;
+            this.allowance=allowance;
+            this.reserved=reserved;
+            this.outstandingReservation=outstandingReservation;
+        }
+        public QuotaCheckResult quota(){return quota;}
+        public long tokenAllowance(){return allowance;}
+        public boolean hasOutstandingReservation(){return outstandingReservation;}
+    }
+
+    /** Atomic check + reserve, so requests in different channels cannot both
+     * receive the same finite remaining allowance. Existing reservations are
+     * reflected in quota.currentUsage(). */
+    public synchronized RunReservation reserveRun(String userId,List<String> roles){
+        if(userId==null||userId.isBlank())throw new IllegalArgumentException("userId required");
+        QuotaCheckResult quota=checkQuota(userId,roles);
+        boolean outstanding=reservedTokens.getOrDefault(userId,0L)>0;
+        long allowance=quota.allowed()?(quota.isUnlimited()?-1:Math.max(0,quota.limit()-quota.currentUsage())):0;
+        long reservation=Math.max(0,allowance);
+        if(reservation>0)reserve(userId,reservation);
+        return new RunReservation(this,userId,quota,allowance,reservation,outstanding);
+    }
+
+    /** Release the exact reservation and record actual provider usage atomically.
+     * The engine measures usage after each response; one response can overshoot
+     * the allowance. Process crashes before settlement remain outside this
+     * in-memory reservation contract (normal completed/paused slices are persisted). */
+    public synchronized void settleRun(RunReservation reservation,long actualTokens){
+        if(reservation==null||reservation.manager!=this||reservation.settled)return;
+        reservation.settled=true;
+        releaseReservation(reservation.userId,reservation.reserved);
+        if(reservation.quota.allowed())recordUsage(reservation.userId,Math.max(0,actualTokens));
+    }
+
     private volatile AgentConfig config;
     private final Logger logger;
     private final File storageFile;

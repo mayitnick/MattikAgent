@@ -122,7 +122,7 @@ class DeveloperFeedbackToolTest {
                     var calls = new JsonArray();
                     calls.add(call);
                     raw.add("tool_calls", calls);
-                    return new LLMResponse("", List.of(new LLMResponse.ToolCall("feedback1", TOOL, params)), raw);
+                    return new LLMResponse("", List.of(new LLMResponse.ToolCall("feedback1", TOOL, params)), raw, 0, 0, 0, 0, false, "tool_calls");
                 }
                 var last = messages.get(messages.size() - 1).getAsJsonObject();
                 assertEquals("tool", last.get("role").getAsString());

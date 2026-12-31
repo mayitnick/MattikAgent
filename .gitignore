@@ -9,6 +9,29 @@ logs/
 *.log
 *.log.gz
 
+# Local Paper/Minecraft test-server output; root-only so test fixtures stay trackable
+/world/
+/world_nether/
+/world_the_end/
+/cache/
+/libraries/
+/versions/
+/crash-reports/
+/config/
+/eula.txt
+/server.jar
+/server.properties
+/bukkit.yml
+/spigot.yml
+/paper-global.yml
+/paper-world-defaults.yml
+/ops.json
+/whitelist.json
+/banned-players.json
+/banned-ips.json
+/usercache.json
+/prompt_create_kitsune.txt
+
 # IDE / OS
 .idea/
 *.iml

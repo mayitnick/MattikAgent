@@ -5,16 +5,16 @@ import github.scarsz.discordsrv.api.Subscribe;
 import github.scarsz.discordsrv.api.events.DiscordGuildMessageReceivedEvent;
 import github.scarsz.discordsrv.api.events.DiscordReadyEvent;
 import github.scarsz.discordsrv.dependencies.jda.api.EmbedBuilder;
+import github.scarsz.discordsrv.dependencies.jda.api.interactions.components.Button;
+import github.scarsz.discordsrv.dependencies.jda.api.events.interaction.ButtonClickEvent;
 import github.scarsz.discordsrv.dependencies.jda.api.entities.Member;
 import github.scarsz.discordsrv.dependencies.jda.api.entities.Message;
 import github.scarsz.discordsrv.dependencies.jda.api.entities.Role;
 import github.scarsz.discordsrv.dependencies.jda.api.entities.TextChannel;
 import github.scarsz.discordsrv.dependencies.jda.api.entities.User;
 import org.vaylorm.mattikagent.MattikAgentPlugin;
-import org.vaylorm.mattikagent.agent.ActionStep;
 import org.vaylorm.mattikagent.agent.AgentEngine;
 import org.vaylorm.mattikagent.agent.DialogueTurn;
-import org.vaylorm.mattikagent.agent.AgentProgressListener;
 import org.vaylorm.mattikagent.agent.QueryResult;
 import org.vaylorm.mattikagent.config.AgentConfig;
 import org.vaylorm.mattikagent.discord.publish.DiscordPublish;
@@ -24,15 +24,7 @@ import org.vaylorm.mattikagent.security.SecurityManager;
 import java.awt.Color;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
@@ -49,10 +41,30 @@ public class DiscordSRVGateway implements DiscordGateway {
     private final SecurityManager securityManager;
     private final TokenQuotaManager quotaManager;
     private final Logger logger;
-    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
-    private final Map<String, CompletableFuture<Void>> channelPipelines = new ConcurrentHashMap<>();
+    private final DiscordTaskFlow taskFlow = new DiscordTaskFlow();
     private boolean subscribed = false;
     private final DiscordPublish publishing;
+    private github.scarsz.discordsrv.dependencies.jda.api.JDA buttonJda;
+    private final github.scarsz.discordsrv.dependencies.jda.api.hooks.ListenerAdapter buttonListener =
+            new github.scarsz.discordsrv.dependencies.jda.api.hooks.ListenerAdapter() {
+                @Override public void onButtonClick(ButtonClickEvent event) { onTaskButton(event); }
+            };
+
+    private synchronized void registerButtons() {
+        var jda = DiscordSRV.getPlugin().getJda();
+        if (jda == null || jda == buttonJda) return;
+        unregisterButtons();
+        jda.addEventListener(buttonListener);
+        buttonJda = jda;
+    }
+
+    private synchronized void unregisterButtons() {
+        if (buttonJda != null) {
+            buttonJda.removeEventListener(buttonListener);
+            buttonJda = null;
+        }
+    }
+
 
     public DiscordSRVGateway(MattikAgentPlugin plugin, AgentEngine agentEngine, AgentConfig config, SecurityManager securityManager, TokenQuotaManager quotaManager, Logger logger) {
         this.plugin = plugin;
@@ -63,6 +75,29 @@ public class DiscordSRVGateway implements DiscordGateway {
         this.logger = logger;
         this.attachmentReview = new AttachmentReview(config, logger);
         this.publishing = new DiscordPublish(plugin, securityManager, quotaManager);
+        this.taskFlow.setObserver(new DiscordTaskFlow.Observer() {
+            @Override public void accepted(DiscordTaskFlow.Task task) {
+                var bridge = plugin.getLinkedContinuity();
+                if (bridge == null) return;
+                bridge.track(task.id(), new org.vaylorm.mattikagent.linked.DiscordTaskScope(
+                        task.guild, task.channel, task.owner), task.control()::taskId,
+                        task.control()::totalTokens, task.control()::totalTokens, task::completedOperations);
+            }
+            @Override public void finished(DiscordTaskFlow.Task task, QueryResult result, Throwable error) {
+                var bridge = plugin.getLinkedContinuity();
+                var hud = plugin.getLinkedHud();
+                if (bridge == null || hud == null) return;
+                var state = task.control().state();
+                boolean resumable = task.control().resumable() && DiscordTaskFlow.isTaskId(task.control().taskId());
+                String label = error != null || result == null ? "Ошибка" : state.label();
+                String body = error != null || result == null ? "Задача не завершилась; проверь исходный отчёт в Discord."
+                        : java.util.Objects.toString(result.content(),"");
+                if (resumable && DiscordTaskFlow.isTaskId(task.control().taskId()))
+                    body += "\n/agent linked resume " + task.control().taskId() + " [уточнение]";
+                bridge.finish(task.id(),label,body,resumable,result == null ? 0L : result.totalTokens())
+                        .ifPresent(hud::mirrorTerminal);
+            }
+        });
     }
 
     @Override
@@ -72,6 +107,7 @@ public class DiscordSRVGateway implements DiscordGateway {
             subscribed = true;
             logger.info("✔ [DiscordSRVGateway] Успешно подключен к DiscordSRV API!");
             if (DiscordSRV.isReady && DiscordSRV.getPlugin().getJda() != null) {
+                registerButtons();
                 logger.info("✔ [DiscordSRVGateway] Сессия DiscordSRV готова. Слушаем каналы: " + config.getChannelIds());
             } else {
                 logger.info("⏳ [DiscordSRVGateway] В ожидании готовности бота DiscordSRV...");
@@ -83,9 +119,10 @@ public class DiscordSRVGateway implements DiscordGateway {
 
     @Override
     public void shutdown() {
+        unregisterButtons();
         publishing.close();
         attachmentReview.stopAll();
-        heartbeatScheduler.shutdownNow();
+        taskFlow.close();
         if (subscribed) {
             try {
                 DiscordSRV.api.unsubscribe(this);
@@ -104,6 +141,7 @@ public class DiscordSRVGateway implements DiscordGateway {
 
     @Subscribe
     public void onDiscordReady(DiscordReadyEvent event) {
+        registerButtons();
         logger.info("✔ [DiscordSRVGateway] Получено событие DiscordReadyEvent. JDA активен.");
     }
 
@@ -144,10 +182,30 @@ public class DiscordSRVGateway implements DiscordGateway {
         String content = event.getMessage().getContentRaw().trim();
         boolean hasAttachments = !event.getMessage().getAttachments().isEmpty();
         if (content.isEmpty() && !hasAttachments) return;
+        var reference=event.getMessage().getMessageReference();
+        boolean exactReference=reference!=null&&channelId.equals(reference.getChannelId())
+                &&event.getGuild().getId().equals(reference.getGuildId());
+        boolean legacyFix=content.matches("(?is)^!fix(?:\\s.*)?$");
+        boolean verificationReply=exactReference&&taskFlow.isVerificationReply(event.getGuild().getId(),
+                channelId,reference.getMessageId());
+        if (legacyFix||verificationReply) {
+            String feedback=legacyFix?content.substring(4).strip():content;
+            var v=exactReference?taskFlow.claimFixReply(event.getGuild().getId(),channelId,
+                    reference.getMessageId(),userId,true,feedback):null;
+            String reply=v==null?"Нажмите «Нужно исправить» на своей актуальной карточке, затем ответьте на неё обычным сообщением (Reply).":
+                    resumeVerification(v,channel,author.getName(),userRoles,event.getMessage().getId(),DiscordTaskFlow.fixFeedback(feedback));
+            channel.sendMessage(reply).allowedMentions(List.of()).queue();
+            return;
+        }
+
         if (publishing.handle(event, content)) return;
 
         // 1. Проверка системных команд
         if (content.equalsIgnoreCase("!compact")) {
+            if (taskFlow.hasTasks(channelId)) {
+                channel.sendMessage("Дождитесь завершения задач канала; контекст активной работы не изменён.").queue();
+                return;
+            }
             String sessionId = "discord_" + channelId;
             channel.sendTyping().queue();
             String res = agentEngine.compactSession(sessionId);
@@ -155,29 +213,38 @@ public class DiscordSRVGateway implements DiscordGateway {
             return;
         }
 
+        if (content.matches("(?is)^!steer(?:\\s.*)?$")) {
+            String[] parts = content.split("\\s+", 3);
+            String answer = parts.length < 3
+                    ? "Используйте кнопку «Уточнить» под задачей для команды с её идентификатором."
+                    : taskFlow.textSteer(event.getGuild().getId(), channelId, userId, parts[1], parts[2], true);
+            channel.sendMessage(answer).allowedMentions(List.of()).queue();
+            return;
+        }
+
         if (content.equalsIgnoreCase("!stop") || content.equalsIgnoreCase("!cancel")) {
-            String sessionId = "discord_" + channelId;
-            if (attachmentReview.stop(sessionId)) {
-                channel.sendMessage("⏹️ Останавливаю разбор вложений.").queue();
-                return;
-            }
-            agentEngine.cancelTask(sessionId);
-            channel.sendMessage("⏹️ **Сигнал экстренной остановки отправлен агенту.** Текущая задача немедленно прерывается...").queue();
+            channel.sendMessage(taskFlow.textControl(channelId, userId, false)).queue();
             return;
         }
 
         if (content.equalsIgnoreCase("!softstop") || content.equalsIgnoreCase("!pause") || content.equalsIgnoreCase("!wrapup")) {
-            String sessionId = "discord_" + channelId;
-            if (attachmentReview.stop(sessionId)) {
-                channel.sendMessage("⏹️ Останавливаю разбор вложений. Серверные действия не запускались.").queue();
-                return;
-            }
-            agentEngine.requestSoftStop(sessionId);
-            channel.sendMessage("🛑 **Сигнал мягкого останова отправлен агенту.** Агент завершает шаги и формирует подробный отчёт с вопросами...").queue();
+            channel.sendMessage(taskFlow.textControl(channelId, userId, true)).queue();
+            return;
+        }
+
+        if (content.matches("(?is)^!resume(?:\\s.*)?$")) {
+            String[] parts = content.split("\\s+", 3);
+            String reply=queueResume(event.getGuild().getId(), channel, userId, author.getName(),
+                    userRoles, parts.length>=2?parts[1].strip():"", event.getMessage().getId(),parts.length==3?parts[2]:"");
+            channel.sendMessage(reply).allowedMentions(List.of()).queue();
             return;
         }
 
         if (content.equalsIgnoreCase("!clear")) {
+            if (taskFlow.hasTasks(channelId)) {
+                channel.sendMessage("Дождитесь завершения задач канала; контекст активной работы не изменён.").queue();
+                return;
+            }
             String sessionId = "discord_" + channelId;
             agentEngine.clearSession(sessionId);
             channel.sendMessage("🧹 **Память сессии в этом канале очищена.**").queue();
@@ -206,9 +273,14 @@ public class DiscordSRVGateway implements DiscordGateway {
         }
 
         // 2. Проверка 5-часовой квоты токенов
-        if (quotaManager != null) {
-            TokenQuotaManager.QuotaCheckResult quota = quotaManager.checkQuota(userId, userRoles);
+        final TokenQuotaManager.RunReservation reservation=quotaManager==null?null:quotaManager.reserveRun(userId,userRoles);
+        if (reservation != null) {
+            TokenQuotaManager.QuotaCheckResult quota = reservation.quota();
             if (!quota.allowed()) {
+                if(reservation.hasOutstandingReservation()){
+                    channel.sendMessage("⏳ Часть вашей квоты выделена текущей задаче. Дождитесь её завершения или поставьте её на паузу, затем попробуйте ещё раз.").queue();
+                    return;
+                }
                 EmbedBuilder limitEb = new EmbedBuilder();
                 limitEb.setTitle("⏳ Лимит токенов исчерпан");
                 limitEb.setColor(new Color(239, 68, 68)); // Красный
@@ -229,15 +301,14 @@ public class DiscordSRVGateway implements DiscordGateway {
                 channel.sendMessageEmbeds(limitEb.build()).queue();
                 return;
             }
-            // Резервируем типичный ожидаемый объём, чтобы параллельные запросы не обходили лимит
-            quotaManager.reserve(userId, 5000L);
         }
 
+        try{
         channel.sendTyping().queue();
 
         String authorName = author.getName();
         String authorContext = "DiscordSRV @" + authorName + " (ID: " + userId + ")";
-        logger.info("[DiscordSRVGateway] Запрос от " + authorContext + ": " + content);
+        logger.info("[DiscordSRVGateway] Task accepted from "+userId+" in channel "+channelId);
 
         String sessionId = "discord_" + channelId;
 
@@ -246,242 +317,210 @@ public class DiscordSRVGateway implements DiscordGateway {
                 .map(file -> new AttachmentReview.File(file.getFileName(), file.getUrl(), file.getSize()))
                 .toList();
 
-        // Очередь задач на уровне канала для исключения состояния гонки
-        channelPipelines.compute(channelId, (k, currentChain) -> {
-            CompletableFuture<Void> previous = (currentChain == null || currentChain.isDone())
-                    ? CompletableFuture.completedFuture(null)
-                    : currentChain;
-
-            return previous.thenComposeAsync(v -> {
-                CompletableFuture<Void> stepFut = new CompletableFuture<>();
-                executeAgentQuery(channel, content, authorContext, sessionId, authorName, userId, userRoles, stepFut, turn, attachments);
-                return stepFut;
-            }).exceptionally(ex -> {
-                plugin.getLogger().severe("[DiscordSRVGateway] Необработанная ошибка в очереди задач: " + ex.getMessage());
-                return null;
-            });
-        });
-    }
-
-    private void executeAgentQuery(TextChannel channel, String content, String authorContext, String sessionId,
-                                   String authorName, String userId, List<String> userRoles, CompletableFuture<Void> stepFut, DialogueTurn turn, List<AttachmentReview.File> attachments) {
-        // Отправляем стартовое сообщение
-        EmbedBuilder initEmbed = new EmbedBuilder();
-        initEmbed.setTitle("⚡ Mattik AI Agent • Выполнение задачи...");
-        initEmbed.setColor(new Color(59, 130, 246));
-        initEmbed.setDescription("🔍 *Анализирую запрос и планирую действия...*");
-        initEmbed.setFooter("Запрос от @" + authorName + " • В процессе...", null);
-
-        channel.sendMessageEmbeds(initEmbed.build()).queue(progressMsg -> {
-            AtomicLong lastEditTime = new AtomicLong(0);
-            AtomicReference<String> latestStatus = new AtomicReference<>("Планирую действия...");
-            AtomicInteger latestStepsCount = new AtomicInteger(0);
-            long queryStartTime = System.currentTimeMillis();
-            AtomicLong lastBroadcast = new AtomicLong(queryStartTime);
-            AtomicReference<Message> heartbeatMsg = new AtomicReference<>(null);
-
-            ScheduledFuture<?> heartbeatTask = heartbeatScheduler.scheduleAtFixedRate(() -> {
-                try {
-                    long elapsed = System.currentTimeMillis() - queryStartTime;
-                    if (elapsed >= 120_000 && (System.currentTimeMillis() - lastBroadcast.get() >= 60_000)) {
-                        lastBroadcast.set(System.currentTimeMillis());
-                        long minutes = elapsed / 60_000;
-                        long seconds = (elapsed % 60_000) / 1000;
-                        String timeStr = minutes + " мин " + seconds + " сек";
-
-                        String text = "⏳ **Фоновый статус:** Агент выполняет задачу уже **" + timeStr + "**.\n" +
-                                "• Выполнено шагов: **" + latestStepsCount.get() + "**\n" +
-                                "• Текущее действие: *" + latestStatus.get() + "*";
-
-                        Message cur = heartbeatMsg.get();
-                        if (cur == null) {
-                            channel.sendMessage(text).queue(heartbeatMsg::set);
-                        } else {
-                            cur.editMessage(text).queue(null, err -> channel.sendMessage(text).queue(heartbeatMsg::set));
-                        }
+        taskFlow.submit(event.getGuild().getId(), channelId, userId, authorName, hasAttachments,
+                transport(channel),
+                task -> {
+                    task.control().setTokenAllowance(reservation==null?-1:reservation.tokenAllowance());
+                    // The click/stop callback acts only on this run; attachments have their own task key.
+                    if (attachments.isEmpty()) {
+                        return agentEngine.processQueryWithResult(sessionId, content, authorContext,
+                                task.listener(), turn, task.control());
                     }
-                } catch (Exception ignored) {}
-            }, 15, 15, TimeUnit.SECONDS);
-
-            AgentProgressListener progressListener = (status, steps) -> {
-                channel.sendTyping().queue();
-                latestStatus.set(status);
-                latestStepsCount.set(steps.size());
-
-                long now = System.currentTimeMillis();
-                if (now - lastEditTime.get() >= 1200) {
-                    lastEditTime.set(now);
-                    try {
-                        EmbedBuilder updateEmbed = new EmbedBuilder();
-                        updateEmbed.setTitle("⚡ Mattik AI Agent • Выполнение задачи...");
-                        updateEmbed.setColor(new Color(59, 130, 246));
-
-                        StringBuilder sb = new StringBuilder();
-                        sb.append("🔍 *").append(status).append("*\n\n");
-                        if (!steps.isEmpty()) {
-                            int total = steps.size();
-                            int maxVisible = 10;
-                            int startIndex = Math.max(0, total - maxVisible);
-
-                            sb.append("**Выполненные шаги (всего: ").append(total).append("):**\n");
-                            if (startIndex > 0) {
-                                sb.append("*(ранее выполнено шагов: ").append(startIndex).append(")*\n");
-                            }
-                            for (int i = startIndex; i < total; i++) {
-                                sb.append("• ").append(steps.get(i).toMarkdown()).append("\n");
-                            }
-                        }
-
-                        String desc = sb.toString();
-                        if (desc.length() > 3900) {
-                            desc = desc.substring(0, 3900) + "...";
-                        }
-                        updateEmbed.setDescription(desc);
-                        updateEmbed.setFooter("Запрос от @" + authorName + " • Шагов: " + steps.size(), null);
-                        progressMsg.editMessageEmbeds(updateEmbed.build()).queue(null, err -> {});
-                    } catch (Exception ignored) {}
-                }
-            };
-
-            runQuery(sessionId, content, authorContext, progressListener, turn, attachments)
-                    .whenComplete((res, throwable) -> {
-                        heartbeatTask.cancel(false);
-                        stepFut.complete(null);
-                        try {
-                            if (quotaManager != null) {
-                                quotaManager.releaseReservation(userId, 5000L);
-                            }
-                            if (throwable != null) {
-                                plugin.getLogger().severe("[DiscordSRVGateway] Ошибка выполнения задачи: " + throwable.getMessage());
-                                channel.sendMessage("❌ **Произошла ошибка при выполнении задачи:** " + throwable.getMessage()).queue();
-                                return;
-                            }
-                            if (quotaManager != null) {
-                                quotaManager.recordUsage(userId, res.totalTokens());
-                            }
-                            sendFinalResponse(channel, progressMsg, heartbeatMsg.get(), res, authorName, userId, userRoles);
-                        } catch (Exception e) {
-                            plugin.getLogger().severe("[DiscordSRVGateway] Сбой при финализации ответа: " + e.getMessage());
-                        }
-                    });
-        }, failure -> {
-            runQuery(sessionId, content, authorContext, null, turn, attachments)
-                    .whenComplete((res, throwable) -> {
-                        stepFut.complete(null);
-                        try {
-                            if (quotaManager != null) {
-                                quotaManager.releaseReservation(userId, 5000L);
-                            }
-                            if (throwable != null) {
-                                plugin.getLogger().severe("[DiscordSRVGateway] Ошибка выполнения задачи: " + throwable.getMessage());
-                                channel.sendMessage("❌ **Произошла ошибка при выполнении задачи:** " + throwable.getMessage()).queue();
-                                return;
-                            }
-                            if (quotaManager != null) {
-                                quotaManager.recordUsage(userId, res.totalTokens());
-                            }
-                            sendFinalResponse(channel, null, null, res, authorName, userId, userRoles);
-                        } catch (Exception e) {
-                            plugin.getLogger().severe("[DiscordSRVGateway] Сбой при финализации ответа: " + e.getMessage());
-                        }
-                    });
-        });
+                    task.onAttachmentStop(() -> attachmentReview.stop(task.id()));
+                    task.update("Разбор вложений", List.of());
+                    return attachmentReview.submit(task.id(), content, attachments);
+                }, result -> {
+                    if(quotaManager!=null)quotaManager.settleRun(reservation,result==null?0:result.totalTokens());
+                },config.isTigerMode()?"🐯 Tiger":"🍃 Economy",config.getLlmModel());
+        }catch(RuntimeException error){
+            if(quotaManager!=null)quotaManager.settleRun(reservation,0);
+            logger.warning("MattikAgent admission failed: "+error.getClass().getSimpleName());
+        }
     }
 
-    private CompletableFuture<QueryResult> runQuery(String sessionId, String content, String authorContext,
-            AgentProgressListener listener, DialogueTurn turn, List<AttachmentReview.File> attachments) {
-        if (attachments.isEmpty()) {
-            return agentEngine.processQueryWithResult(sessionId, content, authorContext, listener, turn);
-        }
-        if (listener != null) listener.onProgress("Читаю вложения...", List.of());
-        return attachmentReview.submit(sessionId, content, attachments);
+    /** Entry point shared by !resume and the durable pause-card button; caller has
+     * rechecked channel privacy, member roles and authorization. */
+    private String queueResume(String guildId, TextChannel channel, String userId, String authorName,
+            List<String> roles, String requestedId, String sourceId,String feedback) {
+        return queueResume(guildId,channel,userId,authorName,roles,requestedId,sourceId,feedback,()->{});
     }
 
-    private void sendFinalResponse(TextChannel channel, Message progressMsg, Message heartbeatMsg, QueryResult result, String authorName, String userId, List<String> userRoles) {
-        if (heartbeatMsg != null) {
-            heartbeatMsg.delete().queue(null, err -> {});
+    private String queueResume(String guildId, TextChannel channel, String userId, String authorName,
+            List<String> roles, String requestedId, String sourceId,String feedback,Runnable accepted) {
+        String sessionId="discord_"+channel.getId(), actorKey="discord:"+userId;
+        String checkpointId=requestedId.isBlank()
+                ? agentEngine.latestPausedTaskId(sessionId,actorKey).orElse("") : requestedId;
+        if(!DiscordTaskFlow.isTaskId(checkpointId))
+            return "Нет подходящей сохранённой задачи. Используйте !resume <идентификатор задачи>.";
+        final TokenQuotaManager.RunReservation reservation=quotaManager==null?null:quotaManager.reserveRun(userId,roles);
+        if(reservation!=null&&!reservation.quota().allowed())
+            return reservation.hasOutstandingReservation()
+                    ?"Часть квоты выделена текущей задаче. Дождитесь её завершения; сохранённая задача не изменена."
+                    :"Квота токенов исчерпана; сохранённое состояние не изменено. Попробуйте позже.";
+        try{
+        DialogueTurn turn=agentEngine.captureDialogueTurn(actorKey,sourceId);
+        var submitted=taskFlow.submit(guildId,channel.getId(),userId,authorName,false,transport(channel),
+                task->{
+                    task.control().setTokenAllowance(reservation==null?-1:reservation.tokenAllowance());
+                    return agentEngine.resumeQueryWithResult(sessionId,checkpointId,
+                        "Discord @"+authorName+" (ID: "+userId+")",task.listener(),turn,task.control(),feedback);
+                },result->{
+                    if(quotaManager!=null)quotaManager.settleRun(reservation,result==null?0:result.totalTokens());
+                },config.isTigerMode()?"🐯 Tiger":"🍃 Economy",config.getLlmModel());
+        if (!submitted.admitted()) return "Agent unavailable; saved task was not consumed.";
+        taskFlow.invalidateVerification(guildId,channel.getId(),userId,checkpointId);
+        accepted.run();
+        return "Запрос продолжения поставлен в очередь. Доступность сохранённой задачи проверит агент.";
+        }catch(RuntimeException error){
+            if(quotaManager!=null)quotaManager.settleRun(reservation,0);
+            logger.warning("MattikAgent resume admission failed: "+error.getClass().getSimpleName());
+            return "Не удалось поставить продолжение в очередь. Сохранённое состояние не изменено.";
         }
+    }
 
-        String text = result.content();
-
-        if (userId != null && !userId.isBlank()) {
-            boolean isError = text.startsWith("❌ **Ошибка") || text.startsWith("❌ Ошибка");
-            boolean isStopped = text.contains("⏹️ **Выполнение задачи остановлено") || text.contains("🛑 **Мягкий останов");
-            if (isError) {
-                channel.sendMessage("<@" + userId + ">, произошла ошибка при выполнении ⚠️").queue();
-            } else if (isStopped) {
-                channel.sendMessage("<@" + userId + ">, задача остановлена ⏹️").queue();
-            } else {
-                channel.sendMessage("<@" + userId + ">, готово! ✅").queue();
-            }
+    /** Main-thread queue admission after the bridge worker verified current
+     * account link, and Paper rechecked the same online player's permission.
+     * JDA cache-only recheck here; all original Discord quota/owner checks remain. */
+    String resumeLinked(org.vaylorm.mattikagent.linked.LinkedTaskContinuity.Route route, String feedback) {
+        var bridge = plugin.getLinkedContinuity();
+        if (bridge == null || route == null || feedback == null || feedback.length() > 2000) return "Продолжение связанной задачи недоступно.";
+        var scope = route.originalScope();
+        var access = new org.vaylorm.mattikagent.linked.DiscordSrvScopeAccess(plugin::getAgentConfig);
+        if (!access.allowed(scope) || !bridge.claimParked(route)) return "Связанная точка продолжения недоступна или доступ отозван.";
+        var accepted = new java.util.concurrent.atomic.AtomicBoolean();
+        try {
+            var guild = DiscordSRV.getPlugin().getJda().getGuildById(scope.guildId());
+            var channel = guild == null ? null : guild.getTextChannelById(scope.channelId());
+            var member = guild == null ? null : guild.getMemberById(scope.ownerId());
+            if (channel == null || member == null) return "Исходный Discord-канал или участник недоступен.";
+            List<String> roles = new ArrayList<>();
+            for (Role role : member.getRoles()) { roles.add(role.getId()); roles.add(role.getName()); }
+            return queueResume(scope.guildId(),channel,scope.ownerId(),member.getUser().getName(),roles,
+                    route.engineTaskId(),"",feedback,()->accepted.set(true));
+        } finally {
+            if (!accepted.get()) bridge.restoreParked(route);
         }
-        List<ActionStep> steps = result.steps();
-        double seconds = result.durationMs() / 1000.0;
+    }
 
-        EmbedBuilder embed = new EmbedBuilder();
-        embed.setTitle("💬 Ответ Mattik AI Agent");
-        embed.setColor(new Color(245, 158, 11)); // Янтарный
+    private String resumeVerification(DiscordTaskFlow.Verification v, TextChannel channel,String authorName,
+            List<String> roles,String sourceId,String feedback){
+        if(v==null)return "Эта проверка недоступна, просрочена или принадлежит другому автору.";
+        String answer=queueResume(v.guild(),channel,v.owner(),authorName,roles,v.checkpoint(),sourceId,feedback);
+        if(!answer.startsWith("Запрос продолжения поставлен в очередь"))taskFlow.releaseVerification(v);
+        return answer;
+    }
 
-        StringBuilder body = new StringBuilder();
-        if (steps != null && !steps.isEmpty()) {
-            int total = steps.size();
-            int maxVisible = 12;
-            int startIndex = Math.max(0, total - maxVisible);
-            body.append("**📋 Лог выполненных действий (всего шагов: ").append(total).append("):**\n");
-            if (startIndex > 0) {
-                body.append("*(ранее выполнено шагов: ").append(startIndex).append(")*\n");
+    private DiscordTaskFlow.Transport transport(TextChannel channel) {
+        return new DiscordTaskFlow.Transport() {
+            private final AtomicReference<Message> message = new AtomicReference<>();
+
+            @Override
+            public CompletableFuture<String> create(DiscordTaskFlow.Card card, String taskId) {
+                var action = channel.sendMessageEmbeds(embed(card));
+                if (!card.terminal()||!card.resumeId().isBlank()||card.detailsAvailable()) action.setActionRow(buttons(card, taskId));
+                return action.allowedMentions(List.of()).submit().thenApply(m -> {
+                    message.set(m);
+                    return m.getId();
+                });
             }
-            for (int i = startIndex; i < total; i++) {
-                body.append("• ").append(steps.get(i).toMarkdown()).append("\n");
+
+            @Override
+            public CompletableFuture<Void> edit(DiscordTaskFlow.Card card, String taskId) {
+                Message current = message.get();
+                if (current == null) return card.terminal() ? create(card, taskId).thenApply(id -> null)
+                        : CompletableFuture.completedFuture(null);
+                var action = current.editMessageEmbeds(embed(card));
+                if (card.terminal()&&card.resumeId().isBlank()&&!card.detailsAvailable()) action.setActionRows(List.of());
+                else action.setActionRow(buttons(card, taskId));
+                CompletableFuture<Void> sent = action.allowedMentions(List.of()).submit().thenApply(m -> null);
+                // Only final edits get a fallback message if the original card was removed.
+                return card.terminal() ? sent.exceptionallyCompose(error -> create(card, taskId).thenApply(id -> null)) : sent;
             }
-            body.append("\n**💬 Результат:**\n");
+
+            @Override
+            public void overflow(List<String> parts) {
+                // Keep chunks ordered, and never let model text ping roles or everyone.
+                CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+                for (String part : parts) chain = chain.handle((v,e) -> null).thenCompose(v ->
+                        channel.sendMessage(part).allowedMentions(List.of()).submit().thenApply(m -> null));
+            }
+        };
+    }
+
+    private static github.scarsz.discordsrv.dependencies.jda.api.entities.MessageEmbed embed(DiscordTaskFlow.Card card) {
+        return new EmbedBuilder().setTitle(card.title()).setDescription(card.description())
+                .setColor(card.color()).setFooter(card.footer()).build();
+    }
+
+    private static List<Button> buttons(DiscordTaskFlow.Card card, String taskId) {
+        if(card.terminal()){
+            List<Button> actions=new ArrayList<>();
+            if(card.waitingVerification()){
+                actions.add(Button.success(DiscordTaskFlow.component(taskId,"works"),"Всё работает"));
+                actions.add(Button.primary(DiscordTaskFlow.component(taskId,"fix"),"Нужно исправить"));
+            }else if(!card.resumeId().isBlank())actions.add(Button.primary(DiscordTaskFlow.component(card.resumeId(),"resume"),"Продолжить"));
+            if(card.detailsAvailable())actions.add(Button.secondary(DiscordTaskFlow.component(taskId,"details"),"Подробности"));
+            return actions;
         }
-        body.append(text);
-
-        String fullDescription = body.toString();
-        long totalTokens = result.totalTokens();
-        String tokensStr = totalTokens > 1000 ? String.format("%.1fk", totalTokens / 1000.0) : String.valueOf(totalTokens);
-
-        String quotaFooter = "";
-        if (quotaManager != null) {
-            String qStr = quotaManager.formatQuotaFooter(userId, userRoles);
-            if (qStr != null) {
-                quotaFooter = " • Квота: " + qStr;
+        List<Button> result = new ArrayList<>();
+        result.add(Button.secondary(DiscordTaskFlow.component(taskId,"status"),"Статус"));
+        if (!card.stopping()) {
+            if (card.summarizeAvailable()) {
+                result.add(Button.secondary(DiscordTaskFlow.component(taskId,"steer"),"Уточнить"));
+                result.add(Button.primary(DiscordTaskFlow.component(taskId,"summary"),"Пауза с итогом"));
             }
+            result.add(Button.danger(DiscordTaskFlow.component(taskId,"stop"),"Остановить"));
         }
+        return result;
+    }
 
-        String modeBadge = config.isTigerMode() ? "🐯 Tiger" : "🍃 Economy";
-        embed.setFooter(String.format("%s • @%s • Время: %.1fс • Шагов: %d • Токенов: ~%s (%s)%s",
-                modeBadge, authorName, seconds, steps != null ? steps.size() : 0, tokensStr, config.getLlmModel(), quotaFooter), null);
-
-        if (fullDescription.length() <= 3900) {
-            embed.setDescription(fullDescription);
-            if (progressMsg != null) {
-                progressMsg.editMessageEmbeds(embed.build()).queue(null, err -> channel.sendMessageEmbeds(embed.build()).queue());
-            } else {
-                channel.sendMessageEmbeds(embed.build()).queue();
-            }
-        } else {
-            int totalSteps = steps != null ? steps.size() : 0;
-            String headerOnly = (steps != null && !steps.isEmpty())
-                    ? "**📋 Лог выполненных действий (всего шагов: " + totalSteps + "):**\n*(шаги опущены для экономии места)*\n\n**💬 Результат:**\n"
-                    : "";
-            int sliceLen = Math.min(text.length(), Math.max(1000, 3800 - headerOnly.length()));
-            embed.setDescription(headerOnly + text.substring(0, sliceLen));
-            if (progressMsg != null) {
-                progressMsg.editMessageEmbeds(embed.build()).queue(null, err -> channel.sendMessageEmbeds(embed.build()).queue());
-            } else {
-                channel.sendMessageEmbeds(embed.build()).queue();
-            }
-
-            // Отправляем остаток текста отдельными сообщениями (до 1950 символов), чтобы длинные отчеты никогда не обрывались
-            String remaining = text.substring(sliceLen);
-            while (!remaining.isBlank()) {
-                int chunk = Math.min(remaining.length(), 1950);
-                String part = remaining.substring(0, chunk);
-                remaining = remaining.substring(chunk);
-                channel.sendMessage(part).queue();
-            }
+    public void onTaskButton(ButtonClickEvent event) {
+        String component = event.getComponentId();
+        if (component == null || !component.startsWith(DiscordTaskFlow.PREFIX)) return;
+        var guild = event.getGuild();
+        var member = event.getMember();
+        boolean allowed = false;
+        List<String> roles = new ArrayList<>();
+        String guildId = guild == null ? "" : guild.getId();
+        String channelId = event.getChannel().getId();
+        if (guild != null && member != null &&
+                (config.getChannelIds().isEmpty() || config.getChannelIds().contains(channelId))
+                && event.getChannel() instanceof TextChannel) {
+            TextChannel channel = (TextChannel)event.getChannel();
+            for (Role role : member.getRoles()) { roles.add(role.getId()); roles.add(role.getName()); }
+            allowed = securityManager.isUserAllowed(event.getUser().getId(), roles)
+                    && (config.isAllowPublicChannel() || !guild.getPublicRole().hasPermission(channel, github.scarsz.discordsrv.dependencies.jda.api.Permission.VIEW_CHANNEL));
         }
+        String worksId=DiscordTaskFlow.verificationComponentId(component,"works");
+        String fixId=DiscordTaskFlow.verificationComponentId(component,"fix");
+        String messageId=Long.toUnsignedString(event.getMessageIdLong());
+        if(worksId!=null){
+            var v=taskFlow.claimWorks(worksId,guildId,channelId,messageId,event.getUser().getId(),allowed);
+            String answer=v==null?"Эта проверка недоступна или принадлежит другому автору.":
+                    resumeVerification(v,(TextChannel)event.getChannel(),event.getUser().getName(),roles,messageId,DiscordTaskFlow.WORKS_FEEDBACK);
+            event.reply(answer).setEphemeral(true).queue();
+            return;
+        }
+        if(fixId!=null){
+            var v=taskFlow.openVerificationInput(fixId,guildId,channelId,messageId,event.getUser().getId(),allowed);
+            if(v==null){event.reply("Эта проверка недоступна или принадлежит другому автору.").setEphemeral(true).queue();return;}
+            // The shaded JDA 4 in DiscordSRV 1.30.5 does not implement modal interactions.
+            // An explicit reply to the original message preserves the exact card scope.
+            event.reply("Ответьте (Reply) на **исходную карточку задачи** обычным сообщением: опишите, что не работает. Команда не нужна. "
+                    +"До "+DiscordTaskFlow.MAX_FIX_CHARS+" символов, в течение 10 минут. Уточнение сможет отправить только автор задачи.")
+                    .setEphemeral(true).queue();
+            return;
+        }
+        String checkpointId=DiscordTaskFlow.resumeComponentId(component);
+        if(checkpointId!=null){
+            String answer=!allowed?"Задача недоступна или принадлежит другому автору.":
+                    queueResume(guildId,(TextChannel)event.getChannel(),event.getUser().getId(),
+                            event.getUser().getName(),roles,checkpointId,Long.toUnsignedString(event.getMessageIdLong()),"");
+            event.reply(answer).setEphemeral(true).queue();
+            return;
+        }
+        String reply = taskFlow.click(component, guildId, channelId, Long.toUnsignedString(event.getMessageIdLong()),
+                event.getUser().getId(), allowed);
+        if (reply != null) event.reply(reply).setEphemeral(true).queue();
     }
 }

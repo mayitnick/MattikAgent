@@ -23,7 +23,15 @@ import java.util.*;
  */
 public class CapturingConsoleSender implements ConsoleCommandSender {
 
-    private final ConsoleCommandSender delegate = Bukkit.getConsoleSender();
+    private static final int MAX_CAPTURE_CHARS = 16 * 1024;
+    private final ConsoleCommandSender delegate;
+    private int capturedChars, tailChars;
+    private long omittedChars;
+    private boolean tailMode;
+    private final Deque<String> recentOutput=new ArrayDeque<>();
+
+    public CapturingConsoleSender() { this(Bukkit.getConsoleSender()); }
+    CapturingConsoleSender(ConsoleCommandSender delegate) { this.delegate = Objects.requireNonNull(delegate); }
     private final List<String> output = Collections.synchronizedList(new ArrayList<>());
     private final CommandSender.Spigot spigotWrapper = new CommandSender.Spigot() {
         @Override
@@ -43,19 +51,40 @@ public class CapturingConsoleSender implements ConsoleCommandSender {
 
     public List<String> getOutput() {
         synchronized (output) {
-            return new ArrayList<>(output);
+            List<String> snapshot = new ArrayList<>(output);
+            if (omittedChars > 0) snapshot.add("[command sender output truncated: omitted " + omittedChars + " chars]");
+            snapshot.addAll(recentOutput);
+            return snapshot;
         }
     }
 
     public String getOutputJoined() {
         synchronized (output) {
-            return String.join("\n", output).trim();
+            return String.join("\n", getOutput()).trim();
         }
     }
 
     private void capture(String text) {
         if (text != null && !text.isBlank()) {
-            output.add(text);
+            synchronized (output) {
+                int perEntry=MAX_CAPTURE_CHARS/2-1;
+                // Truncate very long single messages before regex work. Keep subsequent
+                // complete diagnostics even when an early message consumed the head.
+                String redacted=ExecuteCommandTool.redactOutput(text.substring(0,Math.min(text.length(),perEntry)));
+                omittedChars+=Math.max(0,text.length()-perEntry);
+                if(redacted.length()>perEntry){
+                    omittedChars+=redacted.length()-perEntry;redacted=redacted.substring(0,perEntry);
+                }
+                int cost=redacted.length()+1;
+                if(!tailMode&&capturedChars+cost<=MAX_CAPTURE_CHARS/2){
+                    output.add(redacted);capturedChars+=cost;
+                }else{
+                    tailMode=true;recentOutput.addLast(redacted);tailChars+=cost;
+                    while(tailChars>MAX_CAPTURE_CHARS/2){
+                        String removed=recentOutput.removeFirst();tailChars-=removed.length()+1;omittedChars+=removed.length()+1;
+                    }
+                }
+            }
         }
         delegate.sendMessage(text);
     }

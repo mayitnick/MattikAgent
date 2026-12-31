@@ -106,6 +106,7 @@ class EconomyPruningTest {
         msgs.add(assistantWithToolCall("c4", "write_config"));
         JsonObject writeB = new JsonObject();
         writeB.addProperty("success", true);
+        writeB.addProperty("write_committed", true); // actual typed write, not just tool acknowledgement
         writeB.addProperty("path", "plugins/b.yml");
         msgs.add(toolResult("c4", "write_config", writeB));
 

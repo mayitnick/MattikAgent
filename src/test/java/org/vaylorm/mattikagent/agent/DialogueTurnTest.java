@@ -119,6 +119,59 @@ class DialogueTurnTest {
     }
 
     @Test
+    void confirmedTigerWindowRetainsFullCrossTurnHistoryPastLegacyCaps() throws Exception {
+        AgentConfig cfg = AgentConfig.fromMap(Map.of("agent", Map.of("mode", "tiger", "max_history_messages", 20)));
+        FakeModel model = new FakeModel(cfg) {
+            @Override public ModelLimits resolveModelLimits(AtomicBoolean signal, long deadline) {
+                return new ModelLimits(393216, 1048576, 1048576, "verified_output");
+            }
+        };
+        AgentEngine engine = engine(model, cfg, "2026-03-01T03:00:00Z");
+        String longMessage = "first-" + "abc".repeat(3500) + "-tail-marker";
+        for (int i = 0; i < 26; i++) {
+            engine.processQueryWithResult("adaptive", i == 0 ? longMessage : "turn-" + i, "test", null,
+                    engine.captureDialogueTurn("actor", "")).get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(52, engine.getHistorySize("adaptive"));
+        assertTrue(model.last.size() > 48, "verified context still used legacy message cap");
+        assertTrue(model.last.get(1).getAsJsonObject().get("content").getAsString().contains(longMessage));
+        for (var message : model.last) assertFalse(message.getAsJsonObject().has("_mattik_turn_v1"));
+
+        AgentEngine resumed = engine(model, cfg, "2026-03-02T03:00:00Z");
+        assertEquals(52, resumed.getHistorySize("adaptive"));
+        resumed.processQueryWithResult("adaptive", "continue", "test", null,
+                resumed.captureDialogueTurn("actor", "")).get(5, TimeUnit.SECONDS);
+        assertTrue(model.last.get(1).getAsJsonObject().get("content").getAsString().contains(longMessage));
+    }
+
+    @Test
+    void missingMetadataRetainsConfiguredLegacyHistory() throws Exception {
+        AgentConfig cfg = AgentConfig.fromMap(Map.of("agent", Map.of("mode", "tiger", "max_history_messages", 4)));
+        FakeModel model = new FakeModel(cfg);
+        AgentEngine engine = engine(model, cfg, "2026-03-01T03:00:00Z");
+        for (int i = 0; i < 6; i++) {
+            engine.processQueryWithResult("legacy", "question-" + i, "test", null,
+                    engine.captureDialogueTurn("actor", "")).get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(4, engine.getHistorySize("legacy"));
+        assertEquals(6, model.last.size()); // system + two complete pairs + current user
+    }
+
+    @Test
+    void adaptiveHistoryKeepsOnlyWholePairsWhenBudgetIsReached() {
+        var history = new ArrayList<JsonObject>();
+        for (int i = 0; i < 3; i++) {
+            history.add(msg("user", "u".repeat(10000)));
+            history.add(msg("assistant", "a".repeat(10000)));
+        }
+        var view = DialogueTurn.adaptiveProviderHistory(history, ZoneOffset.UTC, 6000, 100000);
+        assertEquals(2, view.size());
+        assertEquals(10000, view.getFirst().get("content").getAsString().length());
+        assertEquals("assistant", view.getLast().get("role").getAsString());
+        DialogueTurn.trimAdaptiveHistory(history, ZoneOffset.UTC, 6000);
+        assertEquals(2, history.size());
+    }
+    @Test
     void explicitZoneRequiredAndUnsupportedZoneFallsBack() {
         assertEquals(ZoneId.of("UTC"), AgentConfig.fromMap(Map.of()).getDialogueZone());
         assertEquals(ZoneId.of("UTC"), AgentConfig.fromMap(Map.of("agent", Map.of("dialogue_timezone", "not/aZone"))).getDialogueZone());
